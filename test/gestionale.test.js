@@ -81,3 +81,17 @@ test("testo per la stampante solo ASCII e a capo entro 48 colonne", () => {
   A.equal(ascii("Crocchè, menù, Picaña 5€"), "Crocche', menu', Picana 5EUR");
   escpos([["parola ".repeat(20)]]).toString("latin1").replace(/\x1d!.|\x1bE.|\x1b@|\x1dVB\x00/gs, "").split("\n").forEach(r => A.ok(r.length <= 48, r));
 });
+test("USB: spenta riprova e stampa una volta, bloccata avvisa senza doppioni, elenco stampanti", { skip: process.platform === "win32" }, async () => {
+  // finto PowerShell: legge da un file come si comporta la stampante e registra le stampe riuscite
+  const ps = path.join(dir, "ps.sh"), modo = path.join(dir, "modo"), log = path.join(dir, "log");
+  fs.writeFileSync(ps, `#!/bin/sh\nM=$(cat ${modo})\ncase "$*" in *-Elenco*) echo '["Pizza & \\"Uno\\""]'; exit 0;; esac\necho "$M $7" >> ${log}\n[ $M = 0 ] || { echo "motivo $M" >&2; exit $M; }\n`, { mode: 0o755 });
+  process.env.GESTIONALE_PS = ps; const righe = m => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(r => r.startsWith(m)) : [];
+  try {
+    A.deepEqual(await get("stampanti-windows"), ['Pizza & "Uno"']);
+    await si("reparto/salva", { id: reparto("Bar"), nome: "Bar", tipo: "windows", indirizzo: "Termica Bar", porta: 9100 });
+    const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine, manda = async () => { await si("riga/aggiungi", { ordine: id, piatto: piatto("Fanta") }); await si("ordine/invia", { ordine: id }); };
+    fs.writeFileSync(modo, "2"); await manda(); await finche(async () => (await get("problemi")).length === 1 && righe("2").length > 1);
+    fs.writeFileSync(modo, "0"); await finche(async () => (await get("problemi")).length === 0); await new Promise(r => setTimeout(r, 200)); A.deepEqual(righe("0"), ["0 Termica Bar"]);
+    fs.writeFileSync(modo, "1"); await manda(); await finche(async () => (await get("problemi"))[0]?.stato === "errore"); await new Promise(r => setTimeout(r, 200)); A.equal(righe("1").length, 1);
+  } finally { delete process.env.GESTIONALE_PS; }
+});

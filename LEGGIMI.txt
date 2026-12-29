@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.1
+GESTIONALE RISTORANTE - versione base 0.2
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
@@ -9,7 +9,9 @@ Il programma si usa solo da questo PC e funziona anche senza internet.
 STAMPANTI (pagina "Stampanti")
 Per ogni reparto: Configura, poi "Stampa di prova".
 - Rete: scrivi l'indirizzo IP della stampante, porta 9100.
-- USB: scegli "Stampante installata in Windows" e copia il nome esatto dalle impostazioni di Windows.
+- USB: la stampante deve gia' comparire in Windows. Tocca il suo nome nell'elenco e salva.
+  Con piu' stampanti uguali, prima rinominale in Windows (PIZZERIA, CUCINA...) per distinguerle.
+- Una sola stampante puo' servire piu' reparti: scegli lo stesso nome, esce un foglio per reparto.
 "Inviata alla stampante" vuol dire che i dati sono partiti: carta finita o inceppata non viene rilevata.
 
 DATI

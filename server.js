@@ -3,7 +3,7 @@ process.removeAllListeners("warning"); // node:sqlite e' marcato sperimentale: l
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), os = require("node:os");
 const { exec } = require("node:child_process");
 const { apri, tx, backup, adesso, giornata } = require("./db");
-const coda = require("./stampa"), { COL, colonne } = coda;
+const coda = require("./stampa"), { COL, colonne, elencoWindows } = coda;
 
 class Errore extends Error {}
 const no = m => { throw new Errore(m); };
@@ -190,7 +190,7 @@ function crea(dir, opz = {}) {
     };
   }
   const LETTURE = {
-    stato: () => stato(), problemi: () => problemi(), statistiche: p => statistiche(p.get("da"), p.get("a")),
+    "stampanti-windows": () => elencoWindows(), stato: () => stato(), problemi: () => problemi(), statistiche: p => statistiche(p.get("da"), p.get("a")),
     stampe: () => qq("SELECT s.*,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id ORDER BY s.id DESC LIMIT 60").map(s => ({ ...s, contenuto: JSON.parse(s.contenuto) })),
     clienti: p => { const c = `%${(p.get("cerca") || "").replace(/[%_\\]/g, "\\$&")}%`; return qq("SELECT c.*,COUNT(o.id) n,COALESCE(SUM(o.totale),0) tot,MAX(o.giorno) ultimo FROM clienti c LEFT JOIN ordini o ON o.cliente_id=c.id AND o.stato='chiuso' WHERE c.nome LIKE ? ESCAPE '\\' OR c.tel LIKE ? ESCAPE '\\' GROUP BY c.id ORDER BY c.nome COLLATE NOCASE LIMIT 300", c, c); }
   };
@@ -207,7 +207,7 @@ function crea(dir, opz = {}) {
         return res.end(fs.readFileSync(path.join(__dirname, "public", f)));
       }
       if (!u.pathname.startsWith("/api/")) return manda(404, { errore: "Pagina non trovata" });
-      if (req.method === "GET" && Object.hasOwn(LETTURE, k)) return manda(200, LETTURE[k](u.searchParams));
+      if (req.method === "GET" && Object.hasOwn(LETTURE, k)) return manda(200, await LETTURE[k](u.searchParams));
       if (req.method !== "POST") return manda(404, { errore: "Richiesta non trovata" });
       if (!/^application\/json/.test(req.headers["content-type"] || "")) return manda(415, { errore: "Formato non valido" });
       let b = ""; req.setEncoding("utf8"); for await (const c of req) { b += c; if (b.length > 1e5) return manda(413, { errore: "Richiesta troppo grande" }); }

@@ -30,15 +30,21 @@ function viaRete(host, porta, buf) {
     s.on("close", err => { if (!err) ok(); });
   });
 }
-function viaWindows(nome, buf) {
-  if (process.platform !== "win32") return Promise.reject(Object.assign(new Error("stampante Windows disponibile solo su Windows"), { parziale: true }));
-  const f = path.join(os.tmpdir(), `comanda-${process.pid}-${Date.now()}.bin`);
-  fs.writeFileSync(f, buf);
-  return new Promise((ok, ko) => execFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "stampa-windows.ps1"), "-Stampante", nome, "-File", f], { timeout: 20000, windowsHide: true }, (e, _o, err) => {
-    fs.rmSync(f, { force: true });
-    e ? ko(Object.assign(new Error((err || e.message).trim().split("\n")[0].slice(0, 200)), { parziale: true })) : ok();
-  }));
+function powershell(args, timeout) {
+  // GESTIONALE_PS serve solo ai test, per simulare Windows.
+  const ps = process.env.GESTIONALE_PS || (process.platform === "win32" ? "powershell.exe" : null);
+  if (!ps) return Promise.reject(Object.assign(new Error("stampanti USB disponibili solo su Windows"), { parziale: true }));
+  return new Promise((ok, ko) => execFile(ps, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "stampa-windows.ps1"), ...args], { timeout, windowsHide: true }, (e, out, err) =>
+    // codice 2: stampante spenta, nulla e' stato inviato e si puo' riprovare
+    e ? ko(Object.assign(new Error((err || "Windows non risponde").trim().split("\n")[0].trim().slice(0, 200)), { parziale: e.code !== 2 })) : ok(out)));
 }
+let n = 0;
+async function viaWindows(nome, buf) {
+  const f = path.join(os.tmpdir(), `comanda-${process.pid}-${++n}.bin`);
+  fs.writeFileSync(f, buf);
+  try { await powershell(["-Stampante", nome, "-File", f], 30000); } finally { fs.rmSync(f, { force: true }); }
+}
+const elencoWindows = async () => { try { return JSON.parse(await powershell(["-Elenco"], 15000)); } catch { return []; } };
 module.exports = function coda(db, attesaMs = 10000) {
   let gira = false, ancora = false, chiusa = false;
   const segna = (id, stato, errore = "") => db.prepare("UPDATE stampe SET stato=?,errore=? WHERE id=?").run(stato, errore, id);
@@ -75,4 +81,4 @@ module.exports = function coda(db, attesaMs = 10000) {
   const t = setInterval(() => avvia().catch(console.error), attesaMs);
   return { avvia: () => avvia().catch(console.error), chiudi() { chiusa = true; clearInterval(t); } };
 };
-Object.assign(module.exports, { COL, colonne, escpos, ascii });
+Object.assign(module.exports, { COL, colonne, escpos, ascii, elencoWindows });
