@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.4
+GESTIONALE RISTORANTE - versione base 0.5
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
@@ -20,9 +20,28 @@ A ogni avvio si crea una copia in "backup" (restano le ultime 60). Copiale anche
 Per ripristinare: chiudi il programma, elimina gestionale.db-wal e gestionale.db-shm se ci sono,
 sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
 
-STATISTICHE DI QUICKCONTO
-Impostazioni > Statistiche di QuickConto: scegli lo ZIP del backup. Si puo' ripetere: sostituisce l'importazione precedente.
+CONTI E CLIENTI DI QUICKCONTO
+Impostazioni > Conti e clienti di QuickConto: scegli lo ZIP del backup. Si puo' ripetere.
+I conti importati prima vengono sostituiti. I clienti si aggiungono: quelli gia' presenti (stesso nome e
+telefono) non si toccano, quelli eliminati qui tornano se li reimporti.
 Fino all'ultimo giorno importato contano solo i dati di QuickConto, dal giorno dopo quelli di questo programma.
+
+COLLEGAMENTO AL SITO (una volta sola)
+1. Sul sito fai prima una copia: Admin > Copia.
+2. Nella cartella "Da caricare sul sito" ci sono due file, che non sostituiscono niente:
+   gestionale.php        va nella cartella principale del sito (dove c'e' asporto.php)
+   admin/gestionale.php  va nella cartella admin del sito
+3. Entra nell'admin, poi apri www.ilboccondivino.it/admin/gestionale.php e tocca "Crea la chiave".
+4. Nel programma: Impostazioni > Collegamento al sito, incolla la chiave, "Collega il sito".
+5. Controlla l'abbinamento dei piatti e conferma.
+Da quel momento, ogni 30 secondi:
+- prezzo cambiato, piatto acceso o spento, piatto nuovo sul sito: si aggiorna anche qui.
+  I piatti che esistono solo nel programma non vengono toccati. Dal programma al sito non passa nulla del menu.
+- gli ordini da asporto compaiono nella pagina Asporto, "Dal sito, da confermare", con un suono.
+  Accettando, l'ordine entra nell'asporto; ai reparti si stampa solo con "Invia comanda".
+  Un ordine confermato dall'admin del sito entra da solo: non riscriverlo a mano.
+Senza internet il programma funziona lo stesso, ma gli ordini del sito non arrivano: guarda WhatsApp.
+La chiave fa leggere nomi e telefoni dei clienti: non inviarla a nessuno.
 
 AGGIORNARE
 Chiudi la finestra nera e sostituisci i file del programma. I dati non si toccano.

@@ -88,3 +88,9 @@ td select{min-width:150px}
 .err{color:#a3261a;font-weight:600}
 main>.scroll,main>.stat2,main>.tiles,main>.bar,main>.slots,main>form{flex-shrink:0}
 main>button{align-self:flex-start}
+
+.o.sito{border:2px solid #c8452f;text-align:left}
+.notac{background:#fff3cd;color:#3d2f00;padding:8px 10px;margin:4px 0;border-radius:6px}
+.voci{padding-left:18px;margin:6px 0}.voci li{margin:6px 0}
+.alto{max-height:52vh;overflow:auto}
+a.btn{display:flex;align-items:center;justify-content:center;text-align:center;text-decoration:none;padding:8px 14px;border-radius:8px}

@@ -1,5 +1,5 @@
 "use strict";
-// Legge i conti da un backup di QuickConto (zip con archivi dBase). Non scrive nulla e non legge l'anagrafica clienti.
+// Legge conti e clienti da un backup di QuickConto (zip con archivi dBase). Non scrive nulla.
 const zlib = require("node:zlib");
 const MAX = 80e6;
 const dec = new TextDecoder("windows-1252");
@@ -50,6 +50,18 @@ function variante(n, nota) {
   if (segno === "-" || k.startsWith("SENZA ")) return "SENZA " + frase(k.replace(/^SENZA /, "").toLowerCase());
   return (nota && !segno ? "" : "+ ") + frase(n.replace(/^[+]\s*/, "").replace(/!$/, ""));
 }
+// L'anagrafica e' cumulativa: basta quella dell'anno piu' recente. TYPE 1 = clienti, gli altri sono fornitori e simili.
+function leggiClienti(file) {
+  const f = [...file.keys()].filter(n => /^FORCL\d\d\.DBF$/.test(n)).sort().pop(); if (!f) return [];
+  const r = [];
+  for (const c of dbf(file.get(f)())) {
+    if (c("TYPE") !== "1") continue;
+    const nome = c("F1").replace(/\s+/g, " ").slice(0, 40).trim(); if (!nome) continue;
+    const tel = c("TELEFONO"), cel = c("CELLULARE"), via = [c("ADDRESS"), c("NUMCIVICO")].filter(Boolean).join(" "), mail = c("EMAILPEC");
+    r.push({ nome, tel: (cel || tel).slice(0, 20), note: [cel && tel && cel !== tel ? "Altro tel. " + tel : "", via, [c("ZIPCODE"), c("CITY"), c("PROV")].filter(Boolean).join(" "), mail.includes("@") ? mail : "", c("ANNOTA1")].filter(Boolean).join(", ").slice(0, 200) });
+  }
+  return r;
+}
 
 module.exports = function leggiBackup(buf) {
   const file = zip(buf), anni = [...file.keys()].map(n => /^POSPC(\d\d)\.DBF$/.exec(n)?.[1]).filter(Boolean).sort();
@@ -88,6 +100,6 @@ module.exports = function leggiBackup(buf) {
     }
   }
   const validi = conti.filter(c => c.righe.length || c.totale);
-  return validi.length ? validi : errato("Nel backup non c'è nessun conto");
+  return validi.length ? { conti: validi, clienti: leggiClienti(file) } : errato("Nel backup non c'è nessun conto");
 };
 Object.assign(module.exports, { chiave, FormatoErrato });

@@ -109,13 +109,14 @@ test("un solo reparto: nessuna sezione altri reparti", async () => {
   const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina") }); A.doesNotMatch(JSON.stringify((await si("ordine/invia", { ordine: id })).stampe), /ALTRI/);
 });
 // backup finto con la stessa struttura di QuickConto: nessun dato reale nel repository
-function backupFinto(conti, comande = []) {
+function backupFinto(conti, comande = [], clienti) {
   const zlib = require("node:zlib"), C = (n, l) => ({ n, l }), arti = Array.from({ length: 15 }, (_, i) => C("ARTI" + String(i + 1).padStart(2, "0"), 100));
   const dbf = (campi, rr) => { const l = 1 + campi.reduce((s, c) => s + c.l, 0), h = Buffer.alloc(32 + campi.length * 32 + 1); h[0] = 3; h.writeUInt32LE(rr.length, 4); h.writeUInt16LE(h.length, 8); h.writeUInt16LE(l, 10); campi.forEach((c, i) => { h.write(c.n, 32 + i * 32); h[32 + i * 32 + 11] = 67; h[32 + i * 32 + 16] = c.l; }); h[h.length - 1] = 13; return Buffer.concat([h, ...rr.map(r => Buffer.from((r.canc ? "*" : " ") + campi.map(c => String(r[c.n] ?? "").padEnd(c.l)).join(""), "latin1"))]); };
   const file = { "POS1.POS\\POSPC25.DBF": dbf([C("IDCONTO", 7), C("SUBNUM", 2), C("DATADOC", 10), C("ORADOC", 4), C("TIPODOC", 2), ...arti, C("TOTALE", 16), C("COPERTI", 3), C("IDCOMANDA", 7)], conti), "POS1.POS/POS0025.DBF": dbf([C("IDCOMANDA", 7), C("TIPODOC", 2), C("ORADELIV", 4)], comande) };
+  if (clienti) file["POS1.POS/FORCL25.DBF"] = dbf([C("F1", 45), C("ADDRESS", 45), C("NUMCIVICO", 10), C("ZIPCODE", 8), C("CITY", 40), C("PROV", 2), C("TYPE", 1), C("CELLULARE", 20), C("TELEFONO", 20), C("EMAILPEC", 50), C("ANNOTA1", 50)], clienti);
   const loc = [], cen = []; let off = 0;
   for (const [n, d] of Object.entries(file)) { const z = zlib.deflateRawSync(d), l = Buffer.alloc(30), c = Buffer.alloc(46); l.writeUInt32LE(0x04034b50); l.writeUInt16LE(n.length, 26); c.writeUInt32LE(0x02014b50); c.writeUInt16LE(8, 10); c.writeUInt32LE(zlib.crc32(d), 16); c.writeUInt32LE(z.length, 20); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(off, 42); loc.push(l, Buffer.from(n), z); cen.push(c, Buffer.from(n)); off += 30 + n.length + z.length; }
-  const cd = Buffer.concat(cen), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(2, 10); e.writeUInt32LE(off, 16); return Buffer.concat([...loc, cd, e]);
+  const cd = Buffer.concat(cen), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(cen.length / 2, 10); e.writeUInt32LE(off, 16); return Buffer.concat([...loc, cd, e]);
 }
 const art = (cat, cod, nome, tot, qta) => cat + cod.padEnd(11) + nome.padEnd(40) + tot.padEnd(13) + "10".padEnd(6) + String(qta).padEnd(6);
 const importa = async b => { const r = await fetch(base + "/api/importa", { method: "POST", headers: { "content-type": "application/zip" }, body: b }); return { http: r.status, ...(await r.json()) }; };
@@ -148,6 +149,14 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
+});
+test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
+  const b = backupFinto([{ IDCONTO: "1", DATADOC: "11/05/2025", ORADOC: "2000", TIPODOC: "PC", TOTALE: "5.00", ARTI01: art("01", "P", "MARGHERITA", "5.00", "1.0") }], [], [
+    { F1: "PROVA UNO", TYPE: "1", TELEFONO: "3330000001", ADDRESS: "VIA FINTA", NUMCIVICO: "1", CITY: "PAESE" }, { F1: "PROVA UNO", TYPE: "1", CELLULARE: "3330000001" },
+    { F1: "PROVA DUE", TYPE: "1", TELEFONO: "0823000000", CELLULARE: "3330000002" }, { F1: "FORNITORE FINTO", TYPE: "4", TELEFONO: "1" }]);
+  await si("ordine/nuovo", { tipo: "asporto", ora: "20:00", nome: "Prova due", tel: "+393330000002" });
+  A.deepEqual((await importa(b)).clienti, { letti: 3, nuovi: 1 }); A.deepEqual((await importa(b)).clienti, { letti: 3, nuovi: 0 });
+  A.deepEqual((await get("clienti")).map(c => [c.nome, c.tel, c.note]), [["Prova due", "+393330000002", ""], ["PROVA UNO", "3330000001", "VIA FINTA 1, PAESE"]]);
 });

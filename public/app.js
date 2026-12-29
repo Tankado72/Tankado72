@@ -43,8 +43,22 @@ function disegna() {
   avviso(); pos.forEach(([q, t, l]) => { const e = $(q); if (e) { e.scrollTop = t; e.scrollLeft = l; } });
 }
 function avviso() {
-  const p = D.problemi, h = p.length ? `<b>${p.length === 1 ? "1 stampa non uscita" : p.length + " stampe non uscite"}:</b> ${esc(p.slice(0, 3).map(x => `${x.titolo} (${x.reparto})`).join(", "))}${p.length > 3 ? "..." : ""}<button data-a="vai" data-v="stampe">Controlla</button>` : "";
+  const p = D.problemi, w = D.avvisiSito || { nuove: D.sito.nuove.map(r => r.id), errore: "" }, nn = w.nuove.length;
+  const h = (nn ? `<b>${nn === 1 ? "1 ordine dal sito" : nn + " ordini dal sito"} da confermare</b><button data-a="vai" data-v="asporto">Apri</button>` : "") + (w.errore ? `<b>Ordini dal sito non aggiornati:</b> ${esc(w.errore)}. Controlla WhatsApp.<button data-a="vai" data-v="imp">Dettagli</button>` : "") + (p.length ? `<b>${p.length === 1 ? "1 stampa non uscita" : p.length + " stampe non uscite"}:</b> ${esc(p.slice(0, 3).map(x => `${x.titolo} (${x.reparto})`).join(", "))}${p.length > 3 ? "..." : ""}<button data-a="vai" data-v="stampe">Controlla</button>` : "");
   if ($("#avviso").dataset.h !== h) { $("#avviso").innerHTML = h; $("#avviso").dataset.h = h; }
+}
+// Suono breve all'arrivo di un ordine dal sito.
+let audio; const sentiti = new Set();
+function suona() { try { audio ??= new AudioContext(); [0, .25, .5].forEach(t => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; g.gain.value = .25; o.connect(g).connect(audio.destination); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + .15); }); } catch { /* senza audio resta l'avviso a schermo */ } }
+const quando = r => r.giorno === D.giorno ? "oggi" : dataIt(r.giorno).slice(0, 5);
+const cartaSito = r => `<button class="o sito" data-a="richiesta" data-v="${esc(r.id)}"><b>${quando(r)} ${r.ora}, ${esc(r.nome)}</b><br>${r.righe.reduce((s, x) => s + x.qta, 0)} pezzi, ${eur(r.calcolato)} €${r.prova ? "<br>prova dell'admin" : ""}</button>`;
+const trovaRich = id => [...D.sito.nuove, ...D.sito.prossime].find(r => r.id === id);
+// WhatsApp si apre con il testo pronto: lo invia chi sta alla cassa.
+function whatsapp(r, ora) {
+  let t = r.tel.replace(/\D/g, ""); if (t.startsWith("00")) t = t.slice(2); else if (t.length <= 10 && t[0] === "3") t = "39" + t;
+  const g = new Date(r.giorno + "T12:00").toLocaleDateString(r.en ? "en-GB" : "it-IT", { weekday: "long", day: "numeric", month: "long" }), n = r.nome.split(" ")[0];
+  const m = r.en ? `Hello ${n}, your order is *confirmed*.\nCollection: ${g}, at ${ora}\nTotal €${(r.calcolato / 100).toFixed(2)}, to pay on collection.\nThank you, see you soon!` : `Ciao ${n}, il tuo ordine è *confermato*.\nRitiro: ${g}, ore ${ora}\nTotale ${eur(r.calcolato)} €, da pagare al ritiro.\nGrazie e a presto!`;
+  return `https://wa.me/${t}` + (ora ? "?text=" + encodeURIComponent(m) : "");
 }
 const key = (c, t) => `<span class="key"><i class="${c}"></i>${t}</span>`;
 const tab = (teste, rr) => `<div class="scroll"><table><tr>${teste.map(([t, n]) => `<th class="${n ? "n" : ""}">${t}</th>`).join("")}</tr>${rr.map(r => `<tr>${r.map((c, i) => `<td class="${teste[i][1] ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
@@ -60,7 +74,8 @@ const VISTE = {
     const as = D.ordini.filter(o => o.tipo === "asporto"), i = D.impostazioni, m = h => +h.slice(0, 2) * 60 + +h.slice(3), sl = new Set(as.map(o => o.ora)), n = as.reduce((s, o) => s + pizze(o), 0);
     for (let x = m(i.asporto_da); x <= m(i.asporto_a); x += +i.asporto_passo) sl.add(String(x / 60 | 0).padStart(2, "0") + ":" + String(x % 60).padStart(2, "0"));
     return `<div class="bar">${key("occ", "Da inviare")}${key("inv", "Comanda inviata")}${key("pronto", "Pronto")}<b class="push">${as.length} ${as.length === 1 ? "ordine aperto" : "ordini aperti"}, ${n} pizze, ${eur(as.reduce((s, o) => s + o.totale, 0))} €</b></div>
-    <div class="slots">${[...sl].sort().map(t => { const os = as.filter(o => o.ora === t), p = os.reduce((s, o) => s + pizze(o), 0); return `<div class="slot"><div class="h">${t}${p ? `<small>${p} pz</small>` : ""}<button data-a="nuovoAsporto" data-v="${t}" aria-label="Nuovo ordine alle ${t}">+</button></div>${os.map(o => `<button class="o ${colore(o)}" data-a="apri" data-v="${o.id}"><b>${esc(o.cliente)}</b><br>n. ${o.numero}, ${eur(o.totale)} €${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}</button>`).join("")}</div>`; }).join("")}</div>`;
+    ${D.sito.nuove.length ? `<h2>Dal sito, da confermare</h2><div class="bar">${D.sito.nuove.map(cartaSito).join("")}</div>` : ""}${D.sito.prossime.length ? `<h2>Dal sito, confermati per i prossimi giorni</h2><div class="bar">${D.sito.prossime.map(cartaSito).join("")}</div>` : ""}
+    <div class="slots">${[...sl].sort().map(t => { const os = as.filter(o => o.ora === t), p = os.reduce((s, o) => s + pizze(o), 0); return `<div class="slot"><div class="h">${t}${p ? `<small>${p} pz</small>` : ""}<button data-a="nuovoAsporto" data-v="${t}" aria-label="Nuovo ordine alle ${t}">+</button></div>${os.map(o => `<button class="o ${colore(o)}" data-a="apri" data-v="${o.id}"><b>${esc(o.cliente)}</b><br>n. ${o.numero}, ${eur(o.totale)} €${D.sito.annullati.includes(o.id) ? `<br><span class="err">Annullato sul sito</span>` : ""}${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}</button>`).join("")}</div>`; }).join("")}</div>`;
   },
   banco() { const os = D.ordini.filter(o => o.tipo === "banco"); return `<div class="bar"><button class="pri" data-a="nuovoBanco">Nuova vendita</button></div><p class="mut">${os.length ? "Vendite in sospeso" : "Nessuna vendita in sospeso."}</p><div class="slots">${os.map(o => `<button class="${colore(o)}" data-a="apri" data-v="${o.id}">Vendita n. ${o.numero}<br>${eur(o.totale)} €</button>`).join("")}</div>`; },
   stat() {
@@ -87,10 +102,17 @@ const VISTE = {
     const i = D.impostazioni;
     return `<form data-f="imp"><div class="f2"><label>Intestazione del preconto<input name="intestazione" maxlength="24" required value="${esc(i.intestazione)}"></label><label>Coperto, euro (0 per non applicarlo)<input name="coperto" inputmode="decimal" required value="${eur(+i.coperto)}"></label><label>Asporto dalle<input name="asporto_da" type="time" required value="${i.asporto_da}"></label><label>Asporto fino alle<input name="asporto_a" type="time" required value="${i.asporto_a}"></label><label>Un orario ogni (minuti)<input name="asporto_passo" type="number" min="5" max="60" required value="${i.asporto_passo}"></label><label>Il preconto stampa in<select name="reparto_conto">${opz(D.reparti, +i.reparto_conto)}</select></label></div><button class="pri">Salva impostazioni</button></form>
     <h2>Dati e backup</h2><p>I dati sono in: <b>${esc(D.cartella)}</b><br>A ogni avvio viene fatta una copia nella sottocartella <b>backup</b>. Copiala spesso anche su una chiavetta: contiene dati dei clienti.</p><button data-a="backup">Fai un backup adesso</button>
-    <h2>Statistiche di QuickConto</h2>${S.extra?.anni?.length ? `<p>Importate fino al <b>${dataIt(S.extra.fino)}</b>. Per quei giorni le statistiche usano solo QuickConto. Importando un backup più recente, questi dati vengono sostituiti.</p>${tab([["Anno", 0], ["Conti", 1], ["Coperti", 1], ["Incasso €", 1]], S.extra.anni.map(y => [y.k, y.n, y.cop, eurM(y.tot)]))}` : `<p>Scegli il file ZIP creato dal pulsante Backup di QuickConto. Vengono letti solo i conti, non i clienti.</p>`}
+    ${vSito(S.extra?.sito)}<h2>Conti e clienti di QuickConto</h2>${S.extra?.anni?.length ? `<p>Importate fino al <b>${dataIt(S.extra.fino)}</b>. Per quei giorni le statistiche usano solo QuickConto. Importando un backup più recente questi conti vengono sostituiti; i clienti si aggiungono, senza toccare quelli già presenti.</p>${tab([["Anno", 0], ["Conti", 1], ["Coperti", 1], ["Incasso €", 1]], S.extra.anni.map(y => [y.k, y.n, y.cop, eurM(y.tot)]))}` : `<p>Scegli il file ZIP creato dal pulsante Backup di QuickConto. Entrano i conti e l'elenco dei clienti.</p>`}
     <div class="bar"><label>Backup ZIP <input type="file" accept=".zip,.ZIP" data-c="importa"></label>${S.extra?.anni?.length ? `<button class="del" data-a="togliStorico">Togli i dati importati</button>` : ""}</div>`;
   }
 };
+function vSito(x) {
+  if (!x) return "";
+  return `<h2>Collegamento al sito</h2>${!x.attivo ? `<p>Porta qui i piatti e gli ordini da asporto del sito. Le istruzioni sono nel file LEGGIMI.</p>` : `<p>${x.errore ? `<span class="err">${esc(x.errore)}</span>` : x.collegato ? "Attivo" : "Il sito risponde: ora controlla l'abbinamento dei piatti"}${x.ultimo ? `. Ultimo aggiornamento alle ${x.ultimo}` : ""}.</p>`}
+    <form data-f="sito"><div class="f2"><label>Indirizzo<input name="url" required maxlength="200" value="${esc(x.url)}"></label><label>Chiave${x.attivo ? " (vuota per non cambiarla)" : ""}<input name="chiave" type="password" maxlength="100" autocomplete="off" ${x.attivo ? "" : "required"}></label></div><button class="${x.attivo ? "" : "pri"}">${x.attivo ? "Salva collegamento" : "Collega il sito"}</button></form>
+    ${x.attivo ? `<div class="bar"><button class="${x.collegato ? "" : "pri"}" data-a="piattiSito">Abbina i piatti</button><button data-a="aggiornaSito">Aggiorna adesso</button><button class="del" data-a="scollegaSito">Scollega</button></div>` : ""}
+    ${x.log.length ? `<details><summary>Ultime modifiche arrivate dal sito</summary>${tab([["Quando", 0], ["Cosa", 0]], x.log.map(l => [dataIt(l.quando.slice(0, 10)) + " " + l.quando.slice(11, 16), esc(l.testo)]))}</details>` : ""}`;
+}
 function vOrdine() {
   const o = ord(), l = riga(), mod = l && l.reparto_id && !l.inviata, us = [...new Set(o.righe.map(r => r.uscita))], ev = D.varianti.filter(v => v.evidenza), dis = c => c ? "" : "disabled";
   return `<div class="ord ${S.mv === "menu" ? "menu" : "conto-v"}">
@@ -100,6 +122,7 @@ function vOrdine() {
   <div class="vars"><div class="bar"><button data-a="con" class="${S.senza ? "" : "on"}">+ Con</button><button data-a="senza" class="${S.senza ? "on" : ""}">− Senza</button>${ev.map(v => `<button data-a="var" data-v="${v.id}" ${dis(mod && l.categoria === "Pizze")}>${esc(v.nome)} +${eur(v.prezzo)}</button>`).join("")}<button data-a="nota" ${dis(mod)}>Nota</button><span class="mut">${l ? "su: " + esc(l.nome) : "Tocca una riga per modificarla"}</span></div>
   <div class="vg">${D.varianti.filter(v => !v.evidenza).map(v => `<button data-a="var" data-v="${v.id}">${esc(v.nome)}</button>`).join("")}</div></div></div>
   <section class="tk"><div class="bar" style="margin:0;flex-wrap:nowrap"><button data-a="indietro">Indietro</button><h2 style="margin:0">${esc(nome(o))}</h2></div>
+  ${o.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(o.note)}</p>` : ""}
   ${o.tipo === "sala" ? `<div class="g g6">${[1, 2, 3, 4, 5, 6].map(u => `<button data-a="usc" data-v="${u}" class="${S.usc === u ? "on" : ""}" aria-label="Uscita ${u}">${u}ª</button>`).join("")}</div>` : ""}
   <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
   <div class="g"><button data-a="qta" data-v="-1" ${dis(l)}>− 1</button><button data-a="qta" data-v="1" ${dis(l)}>+ 1</button><button data-a="separa" ${dis(mod && l.qta > 1)}>Separa 1</button><button class="del" data-a="togli" ${dis(l)}>Togli</button></div>
@@ -111,7 +134,7 @@ async function carica() {
   const v = S.view;
   if (v === "stat") { S.da ??= D.giorno; S.a ??= D.giorno; S.extra = await leggi(`statistiche?da=${S.da}&a=${S.a}`); }
   else if (v === "clienti") S.extra = await leggi("clienti?cerca=" + encodeURIComponent(S.cerca));
-  else if (v === "imp") S.extra = await leggi("storico");
+  else if (v === "imp") S.extra = { ...await leggi("storico"), sito: await leggi("sito") };
   else if (v === "stampe") S.extra = await leggi("stampe");
 }
 const menoGiorni = n => { const d = new Date(D.giorno + "T12:00"); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -157,6 +180,23 @@ const A = {
   async eliminaCliente(v) { await api("cliente/elimina", { id: +v }); chiudi(); await carica(); },
   togliStorico() { dlg(`<h2>Togliere le statistiche importate?</h2><p>Gli ordini di questo programma restano. Potrai importare di nuovo il backup.</p><div class="g g2"><button data-a="chiudi">Annulla</button><button class="del" data-a="togliStoricoSi">Togli i dati</button></div>`); },
   async togliStoricoSi() { await api("storico/togli"); chiudi(); await carica(); },
+  richiesta(v) {
+    const r = trovaRich(v); if (!r) return toast("La richiesta non c'è più"); const nuova = D.sito.nuove.includes(r), oggi = r.giorno === D.giorno;
+    dlg(`<h2>${esc(r.nome)}, ${quando(r)} alle ${r.ora}</h2><p>${r.tel ? `Tel. ${esc(r.tel)}. <a href="${esc(whatsapp(r))}" target="_blank" rel="noopener">Apri la chat WhatsApp</a>` : ""}</p>${r.prova ? `<p class="mut">Ordine di prova fatto da chi è entrato nell'admin.</p>` : ""}
+    <ul class="voci">${r.righe.map(x => `<li><b>${x.qta} ${esc(x.nome)}</b> ${eur(x.qta * (x.prezzo + x.varianti.reduce((s, y) => s + y.p, 0)))} €${x.varianti.map(y => `<br>${esc(y.t)}`).join("")}${x.avvisi.map(y => `<br><span class="err">${esc(y)}</span>`).join("")}</li>`).join("")}</ul>${r.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(r.note)}</p>` : ""}
+    <p><b>Totale ${eur(r.calcolato)} €</b>${r.calcolato !== r.totale ? `. <span class="err">Sul sito il cliente ha visto ${eur(r.totale)} €</span>` : ""}</p>
+    ${nuova ? `<p class="mut">Accetta solo dopo aver visto il messaggio su WhatsApp: il sito non sa se il cliente l'ha inviato davvero.</p><form data-f="accetta"><input type="hidden" name="id" value="${esc(r.id)}"><input type="hidden" name="creata" value="${esc(r.creata)}"><label>Orario di ritiro<input name="ora" type="time" required value="${r.ora}"></label><button class="pri">${oggi ? "Accetta e apri l'ordine" : "Accetta per il " + dataIt(r.giorno).slice(0, 5)}</button></form><br>` : `<p class="mut">Entrerà da solo nell'asporto il giorno del ritiro.</p>`}
+    <div class="g g2"><button data-a="chiudi">Chiudi</button><button class="del" data-a="rifiuta" data-v="${esc(r.id)}">${nuova ? "Rifiuta" : "Annulla l'ordine"}</button></div>`);
+  },
+  async rifiuta(v) { await api("sito/rifiuta", { id: v }); dlg(`<h2>Ordine tolto</h2><p>Sul sito risulta annullato. Il cliente non riceve nessun avviso: scrivigli tu su WhatsApp.</p><button class="pri" data-a="chiudi">Ho capito</button>`); },
+  async piattiSito() {
+    const l = await leggi("sito/piatti"), pp = [...D.piatti].sort((a, b) => a.nome.localeCompare(b.nome)), nuovi = l.filter(m => m.scelta === "nuovo").length;
+    const riga = m => `<tr><td>${esc(m.nome)}${m.online ? "" : `<br><span class="mut">spento sul sito: sparisce anche qui</span>`}</td><td class="n">${eur(m.prezzo)}${m.prima !== null && m.prima !== m.prezzo ? `<br><span class="err">qui era ${eur(m.prima)}</span>` : ""}</td><td><select name="${esc(m.chiave)}" aria-label="Piatto per ${esc(m.nome)}"><option value="nuovo" ${m.scelta === "nuovo" ? "selected" : ""}>+ Aggiungi come nuovo</option><option value="no" ${m.scelta === "no" ? "selected" : ""}>Non usare</option>${m.piatto && !pp.some(p => String(p.id) === m.scelta) ? `<option value="${m.scelta}" selected>${esc(m.piatto)} (spento)</option>` : ""}${pp.map(p => `<option value="${p.id}" ${String(p.id) === m.scelta ? "selected" : ""}>${esc(p.nome)}</option>`).join("")}</select></td></tr>`;
+    dlg(`<h2>Abbina i piatti del sito</h2><p>${l.length - nuovi} piatti riconosciuti, ${nuovi} da controllare (in alto). Il prezzo del sito sostituisce quello del programma; nome breve e reparto di stampa restano i tuoi. I piatti che esistono solo nel programma non vengono toccati.</p><form data-f="piattiSito"><div class="scroll alto"><table><tr><th>Sul sito</th><th class="n">Prezzo €</th><th>Nel programma</th></tr>${[...l].sort((a, b) => (b.scelta === "nuovo") - (a.scelta === "nuovo")).map(riga).join("")}</table></div>${btn2("Conferma abbinamento")}</form>`);
+  },
+  async aggiornaSito() { try { await api("sito/aggiorna"); toast("Aggiornato dal sito"); } finally { await carica(); } },
+  scollegaSito() { dlg(`<h2>Scollegare il sito?</h2><p>I piatti restano come sono adesso. Gli ordini del sito non arrivano più qui: per riprendere servono di nuovo la chiave e l'abbinamento.</p><div class="g g2"><button data-a="chiudi">Annulla</button><button class="del" data-a="scollegaSitoSi">Scollega</button></div>`); },
+  async scollegaSitoSi() { await api("sito/scollega"); chiudi(); await carica(); },
   async backup() { const r = await api("backup"); toast("Backup salvato: " + r.file); }
 };
 const F = {
@@ -166,6 +206,12 @@ const F = {
   async variante(x) { await api("variante/salva", { id: +x.id || null, nome: x.nome, prezzo: cent(x.prezzo) }); chiudi(); },
   async reparto(x) { await api("reparto/salva", { ...x, id: +x.id || null, porta: +x.porta }); chiudi(); },
   async cliente(x) { await api("cliente/salva", { ...x, id: +x.id }); chiudi(); await carica(); },
+  async sito(x) { await api("sito/configura", x); await carica(); if (!S.extra.sito.collegato) await A.piattiSito(); else toast("Collegamento salvato"); },
+  async piattiSito(x) { await api("sito/collega", { scelte: x }); chiudi(); await carica(); toast("Piatti abbinati"); },
+  async accetta(x) {
+    const r = trovaRich(x.id), y = await api("sito/accetta", x); if (y.ordine) apriOrdine(y.ordine); if (!r) return chiudi();
+    dlg(`<h2>Ordine accettato</h2><p>${y.ordine ? "Controllalo e tocca <b>Invia comanda</b>: ai reparti non è ancora stato stampato nulla." : "Entrerà da solo nell'asporto il giorno del ritiro."}</p><p>Il cliente aspetta la conferma:</p><div class="g g2 big"><button data-a="chiudi">Chiudi</button><a class="btn pri" data-a="chiudi" href="${esc(whatsapp(r, x.ora))}" target="_blank" rel="noopener">Conferma su WhatsApp</a></div>`);
+  },
   async imp(x) { await api("impostazioni/salva", { ...x, coperto: cent(x.coperto), asporto_passo: +x.asporto_passo, reparto_conto: +x.reparto_conto }); toast("Impostazioni salvate"); }
 };
 const C = {
@@ -173,7 +219,7 @@ const C = {
   async importa(v, e) {
     const f = e.files[0]; if (!f) return; toast("Leggo il backup...");
     const r = await fetch("/api/importa", { method: "POST", headers: { "content-type": "application/zip" }, body: f }), j = await r.json(); if (!r.ok) throw Error(j.errore);
-    S.extra = j; toast(`Importati ${j.anni.reduce((s, y) => s + y.n, 0)} conti`);
+    await carica(); toast(`Importati ${j.anni.reduce((s, y) => s + y.n, 0)} conti. Clienti: ${j.clienti.nuovi} nuovi su ${j.clienti.letti}`);
   },
   catrep: (v, e) => api("categoria/reparto", { id: +e.dataset.v, reparto: +v })
 };
@@ -190,5 +236,10 @@ document.addEventListener("pointerdown", e => {
   b.onpointermove = v => { x = lim(t.x + (v.clientX - dx) / m.width * 100, 100 - t.w); y = lim(t.y + (v.clientY - dy) / m.height * 100, 100 - t.h); b.style.left = x + "%"; b.style.top = y + "%"; };
   b.onpointerup = () => { b.onpointermove = b.onpointerup = null; if (x !== t.x || y !== t.y) passo(() => api("tavolo/posizione", { id: t.id, x, y })); };
 });
-setInterval(async () => { try { D.problemi = await leggi("problemi"); avviso(); } catch { $("#avviso").textContent = "Il gestionale non risponde: controlla la finestra nera"; $("#avviso").dataset.h = "?"; } }, 5000);
+setInterval(async () => { try {
+    const v = await leggi("avvisi"); if (!D) return; D.problemi = v.problemi; D.avvisiSito = v.sito;
+    if (v.sito.nuove.some(id => !sentiti.has(id))) suona(); v.sito.nuove.forEach(id => sentiti.add(id)); avviso();
+    // Ridisegna solo dove non si sta scrivendo in un modulo.
+    if (v.sito.versione !== D.sito.versione && !$("#dlg").open && (S.ord || ["sala", "asporto", "banco"].includes(S.view))) passo(async () => { D = await leggi("stato"); });
+  } catch { $("#avviso").textContent = "Il gestionale non risponde: controlla la finestra nera"; $("#avviso").dataset.h = "?"; } }, 5000);
 passo(async () => { D = await leggi("stato"); });

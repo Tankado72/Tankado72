@@ -28,6 +28,13 @@ CREATE INDEX storico_giorno ON storico_conti(giorno);
 CREATE TABLE storico_righe(conto_id INTEGER NOT NULL REFERENCES storico_conti(id) ON DELETE CASCADE, piatto INTEGER NOT NULL, nome TEXT NOT NULL, categoria TEXT, qta REAL NOT NULL, tot INTEGER NOT NULL);
 CREATE INDEX storico_righe_conto ON storico_righe(conto_id);
 PRAGMA user_version=2;`;
+// v3: collegamento con il sito
+const SCHEMA3 = `
+ALTER TABLE ordini ADD COLUMN note TEXT NOT NULL DEFAULT '';
+CREATE TABLE sito_piatti(chiave TEXT PRIMARY KEY, nome TEXT NOT NULL, categoria TEXT NOT NULL, sezione TEXT NOT NULL, prezzo INTEGER NOT NULL, online INTEGER NOT NULL, piatto_id INTEGER REFERENCES piatti(id), ruota INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE sito_richieste(id TEXT PRIMARY KEY, giorno TEXT NOT NULL, ora TEXT NOT NULL, stato TEXT NOT NULL, dati TEXT NOT NULL, ordine_id INTEGER REFERENCES ordini(id), invio TEXT NOT NULL DEFAULT '');
+CREATE TABLE sito_log(id INTEGER PRIMARY KEY, quando TEXT NOT NULL, testo TEXT NOT NULL);
+PRAGMA user_version=3;`;
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -42,6 +49,7 @@ function apri(dir) {
   const v = () => db.prepare("PRAGMA user_version").get().user_version;
   if (v() === 0) tx(db, () => { db.exec(SCHEMA); require("./seed")(db); });
   if (v() === 1) tx(db, () => db.exec(SCHEMA2));
+  if (v() === 2) tx(db, () => db.exec(SCHEMA3));
   return db;
 }
 function tx(db, f) {
