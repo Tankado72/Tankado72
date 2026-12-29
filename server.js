@@ -39,6 +39,18 @@ function crea(dir, opz = {}) {
     const id = Number(run("INSERT INTO stampe(reparto_id,titolo,contenuto,stato,errore,creata,creata_ms) VALUES(?,?,?,?,?,?,?)", reparto_id, titolo, JSON.stringify(contenuto), ok ? "attesa" : "errore", ok ? "" : "stampante non configurata", adesso(), Date.now()).lastInsertRowid);
     return { id, reparto: rep.nome, titolo, contenuto, configurata: !!ok };
   }
+  // In piccolo su ogni comanda: cosa preparano gli altri reparti per lo stesso ordine, anche se inviato prima.
+  function altriReparti(o, rep) {
+    const per = Map.groupBy(righe(o.id).filter(r => r.reparto_id && r.reparto_id !== rep), r => r.reparto_id);
+    if (!per.size) return [];
+    const c = [SEP, ["ALTRI REPARTI, STESSO ORDINE:"]];
+    for (const [id, ls] of per) {
+      c.push([q1("SELECT nome FROM reparti WHERE id=?", id).nome.toUpperCase()]);
+      const voci = Map.groupBy(ls, r => `${r.nome}${o.tipo === "sala" ? `, uscita ${r.uscita}` : ""}${r.inviata ? " (gia' inviato)" : ""}`);
+      for (const [t, us] of voci) c.push([`  ${us.reduce((s, r) => s + r.qta, 0)} ${t}`]);
+    }
+    return c;
+  }
   function comande(o, rs, annullo) {
     return [...Map.groupBy(rs, r => r.reparto_id)].map(([rep, ls]) => {
       const nome = q1("SELECT nome FROM reparti WHERE id=?", rep).nome, c = [];
@@ -48,6 +60,7 @@ function crea(dir, opz = {}) {
         if (o.tipo === "sala") c.push([`--- USCITA ${u} ---`]);
         for (const r of us) c.push([`${r.qta} ${r.nome.toUpperCase()}`, 1], ...r.varianti.map(v => ["   " + v.t, 1]));
       }
+      if (!annullo) c.push(...altriReparti(o, rep));
       c.push(SEP, [dataIt()]);
       if (o.cliente) c.push([o.cliente, 1]);
       if (o.ora) c.push(["RITIRO " + o.ora, 1]);

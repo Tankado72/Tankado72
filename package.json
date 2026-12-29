@@ -1,6 +1,6 @@
 {
   "name": "gestionale-ristorante",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Gestionale comande per ristorante pizzeria",
   "scripts": { "start": "node server.js", "test": "node --test" },

@@ -95,3 +95,16 @@ test("USB: spenta riprova e stampa una volta, bloccata avvisa senza doppioni, el
     fs.writeFileSync(modo, "1"); await manda(); await finche(async () => (await get("problemi"))[0]?.stato === "errore"); await new Promise(r => setTimeout(r, 200)); A.equal(righe("1").length, 1);
   } finally { delete process.env.GESTIONALE_PS; }
 });
+test("ogni comanda riporta in piccolo le voci degli altri reparti", async () => {
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 2 })).ordine, agg = (n, u) => si("riga/aggiungi", { ordine: id, piatto: piatto(n), uscita: u });
+  await agg("Praga", 1); const r = (await agg("Praga", 1)).riga; await si("riga/separa", { riga: r }); await agg("Tagliata di scottona", 2);
+  let s = (await si("ordine/invia", { ordine: id })).stampe; const di = n => s.find(x => x.reparto === n).contenuto;
+  A.ok(di("Brace").some(([t, g]) => t === "1 TAGLIATA DI SCOTTONA" && g === 1)); A.ok(di("Brace").some(([t, g]) => t === "  2 Praga, uscita 1" && !g));
+  A.ok(di("Pizzeria").some(([t, g]) => t === "  1 Tagliata di scottona, uscita 2" && !g)); A.ok(di("Pizzeria").some(([t]) => t === "Pezzi: 2")); A.doesNotMatch(JSON.stringify(s), /Coperto"/);
+  // aggiunta successiva: gli altri piatti risultano gia' inviati; l'annullo non riporta altro
+  const c = (await agg("Cheesecake", 3)).riga; s = (await si("ordine/invia", { ordine: id })).stampe; A.equal(s.length, 1); A.ok(di("Cucina").some(([t]) => t === "  2 Praga, uscita 1 (gia' inviato)"));
+  A.doesNotMatch(JSON.stringify((await si("riga/togli", { riga: c })).stampe), /ALTRI REPARTI/);
+});
+test("un solo reparto: nessuna sezione altri reparti", async () => {
+  const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina") }); A.doesNotMatch(JSON.stringify((await si("ordine/invia", { ordine: id })).stampe), /ALTRI/);
+});
