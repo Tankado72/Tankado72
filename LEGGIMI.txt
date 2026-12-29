@@ -1,0 +1,29 @@
+GESTIONALE RISTORANTE - versione base 0.1
+
+AVVIO SU WINDOWS
+1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
+2. Doppio clic su Avvia.bat. Si apre una finestra nera: lasciala aperta durante il servizio.
+3. Il gestionale si apre nel browser su http://localhost:8080
+Il programma si usa solo da questo PC e funziona anche senza internet.
+
+STAMPANTI (pagina "Stampanti")
+Per ogni reparto: Configura, poi "Stampa di prova".
+- Rete: scrivi l'indirizzo IP della stampante, porta 9100.
+- USB: scegli "Stampante installata in Windows" e copia il nome esatto dalle impostazioni di Windows.
+"Inviata alla stampante" vuol dire che i dati sono partiti: carta finita o inceppata non viene rilevata.
+
+DATI
+Stanno in %LOCALAPPDATA%\GestionaleRistorante, fuori dalla cartella del programma.
+A ogni avvio si crea una copia in "backup" (restano le ultime 60). Copiale anche su una chiavetta.
+Per ripristinare: chiudi il programma, elimina gestionale.db-wal e gestionale.db-shm se ci sono,
+sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
+
+AGGIORNARE
+Chiudi la finestra nera e sostituisci i file del programma. I dati non si toccano.
+
+LIMITI
+Non emette scontrini fiscali: vanno fatti sulla cassa. La giornata finisce alle 5 del mattino.
+
+PER CHI SVILUPPA
+Node 22.13 o successivo, nessuna dipendenza. "npm start", "npm test".
+"./prepara-windows.sh" crea build/Gestionale-Windows.zip.

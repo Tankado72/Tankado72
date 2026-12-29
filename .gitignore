@@ -1,0 +1,5 @@
+# Dati reali del locale: mai nel repository
+dati/
+*.db
+*.db-*
+build/

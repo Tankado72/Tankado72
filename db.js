@@ -1,0 +1,49 @@
+"use strict";
+const { DatabaseSync } = require("node:sqlite");
+const fs = require("node:fs"), path = require("node:path");
+
+const SCHEMA = `
+CREATE TABLE impostazioni(chiave TEXT PRIMARY KEY, valore TEXT NOT NULL);
+CREATE TABLE reparti(id INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE, tipo TEXT NOT NULL DEFAULT '' , indirizzo TEXT NOT NULL DEFAULT '', porta INTEGER NOT NULL DEFAULT 9100);
+CREATE TABLE categorie(id INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE, colore TEXT NOT NULL, reparto_id INTEGER NOT NULL REFERENCES reparti(id), ordine INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE piatti(id INTEGER PRIMARY KEY, nome TEXT NOT NULL, prezzo INTEGER NOT NULL, categoria_id INTEGER NOT NULL REFERENCES categorie(id), reparto_id INTEGER REFERENCES reparti(id), attivo INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE varianti(id INTEGER PRIMARY KEY, nome TEXT NOT NULL, prezzo INTEGER NOT NULL, evidenza INTEGER NOT NULL DEFAULT 0, attivo INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE tavoli(id INTEGER PRIMARY KEY, numero INTEGER NOT NULL UNIQUE, sala TEXT NOT NULL, x REAL, y REAL, w REAL, h REAL);
+CREATE TABLE clienti(id INTEGER PRIMARY KEY, nome TEXT NOT NULL, tel TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
+CREATE TABLE ordini(id INTEGER PRIMARY KEY, giorno TEXT NOT NULL, numero INTEGER NOT NULL, tipo TEXT NOT NULL CHECK(tipo IN('sala','asporto','banco')),
+  tavolo_id INTEGER REFERENCES tavoli(id), coperti INTEGER NOT NULL DEFAULT 0, cliente_id INTEGER REFERENCES clienti(id) ON DELETE SET NULL, ora TEXT,
+  stato TEXT NOT NULL DEFAULT 'aperto' CHECK(stato IN('aperto','conto','pronto','chiuso','annullato')), pagamento TEXT, totale INTEGER, creato TEXT NOT NULL, chiuso TEXT, UNIQUE(giorno,numero));
+CREATE UNIQUE INDEX un_ordine_per_tavolo ON ordini(tavolo_id) WHERE tavolo_id IS NOT NULL AND stato NOT IN('chiuso','annullato');
+CREATE INDEX ordini_stato ON ordini(stato);
+CREATE TABLE righe(id INTEGER PRIMARY KEY, ordine_id INTEGER NOT NULL REFERENCES ordini(id), piatto_id INTEGER, nome TEXT NOT NULL, categoria TEXT, reparto_id INTEGER,
+  prezzo INTEGER NOT NULL, qta INTEGER NOT NULL, uscita INTEGER NOT NULL, varianti TEXT NOT NULL DEFAULT '[]', pos REAL NOT NULL, inviata INTEGER NOT NULL DEFAULT 0, annullata INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX righe_ordine ON righe(ordine_id);
+CREATE TABLE stampe(id INTEGER PRIMARY KEY, reparto_id INTEGER NOT NULL, titolo TEXT NOT NULL, contenuto TEXT NOT NULL, stato TEXT NOT NULL, errore TEXT NOT NULL DEFAULT '', creata TEXT NOT NULL, creata_ms INTEGER NOT NULL);
+CREATE INDEX stampe_stato ON stampe(stato);
+PRAGMA user_version=1;`;
+
+const due = n => String(n).padStart(2, "0");
+const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
+const adesso = () => { const d = new Date(); return `${data(d)} ${due(d.getHours())}:${due(d.getMinutes())}:${due(d.getSeconds())}`; };
+// La serata finisce alle 5: un conto chiuso all'una di notte appartiene al giorno prima.
+const giornata = () => { const d = new Date(); d.setHours(d.getHours() - 5); return data(d); };
+
+function apri(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, "gestionale.db"));
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;");
+  if (db.prepare("PRAGMA user_version").get().user_version === 0) tx(db, () => { db.exec(SCHEMA); require("./seed")(db); });
+  return db;
+}
+function tx(db, f) {
+  db.exec("BEGIN IMMEDIATE");
+  try { const r = f(); db.exec("COMMIT"); return r; } catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+function backup(db, dir) {
+  const d = path.join(dir, "backup"); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, "gestionale-" + adesso().replace(" ", "_").replaceAll(":", "") + ".db");
+  if (!fs.existsSync(f)) db.prepare("VACUUM INTO ?").run(f);
+  fs.readdirSync(d).filter(x => /^gestionale-.*\.db$/.test(x)).sort().slice(0, -60).forEach(x => fs.unlinkSync(path.join(d, x)));
+  return f;
+}
+module.exports = { apri, tx, backup, adesso, giornata };

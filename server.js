@@ -1,0 +1,243 @@
+"use strict";
+process.removeAllListeners("warning"); // node:sqlite e' marcato sperimentale: l'avviso non serve a chi usa il programma
+const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+const { exec } = require("node:child_process");
+const { apri, tx, backup, adesso, giornata } = require("./db");
+const coda = require("./stampa"), { COL, colonne } = coda;
+
+class Errore extends Error {}
+const no = m => { throw new Errore(m); };
+const intero = (v, min, max, cosa) => Number.isInteger(v) && v >= min && v <= max ? v : no(cosa + " non valido");
+const testo = (v, max, cosa, vuoto) => { v = String(v ?? "").replace(/[\x00-\x1f]/g, " ").trim(); if (!v && !vuoto) no(cosa + " mancante"); return v.length > max ? no(cosa + " troppo lungo") : v; };
+const orario = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : no("Orario non valido");
+const eur = c => (c / 100).toFixed(2).replace(".", ",");
+const APERTI = "stato NOT IN('chiuso','annullato')";
+
+function crea(dir, opz = {}) {
+  const db = apri(dir), stampante = coda(db, opz.attesaMs);
+  const q1 = (s, ...a) => db.prepare(s).get(...a), qq = (s, ...a) => db.prepare(s).all(...a), run = (s, ...a) => db.prepare(s).run(...a);
+  const imp = () => Object.fromEntries(qq("SELECT * FROM impostazioni").map(r => [r.chiave, r.valore]));
+  // I fogli contengono nomi di clienti: non servono oltre una settimana.
+  run("DELETE FROM stampe WHERE creata_ms<?", Date.now() - 7 * 864e5);
+
+  const righe = o => qq("SELECT * FROM righe WHERE ordine_id=? AND annullata=0 ORDER BY uscita,pos", o).map(r => ({ ...r, varianti: JSON.parse(r.varianti) }));
+  const totRiga = r => r.qta * (r.prezzo + r.varianti.reduce((s, v) => s + v.p, 0));
+  const totale = rs => rs.reduce((s, r) => s + totRiga(r), 0);
+  const daInviare = rs => rs.filter(r => r.reparto_id && !r.inviata);
+  const SEL = `SELECT o.*,t.numero tavolo,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
+  const ordine = id => q1(`${SEL} WHERE o.id=? AND o.${APERTI}`, id) ?? no("Ordine non trovato o già chiuso");
+  const riga = id => { const r = q1("SELECT * FROM righe WHERE id=? AND annullata=0", id) ?? no("Riga non trovata"); r.varianti = JSON.parse(r.varianti); r.o = ordine(r.ordine_id); return r; };
+  const modificabile = id => { const r = riga(id); if (!r.reparto_id) no("Prima scegli un piatto"); if (r.inviata) no("Riga già inviata: toglila e reinseriscila"); return r; };
+  const salvaVar = r => run("UPDATE righe SET varianti=? WHERE id=?", JSON.stringify(r.varianti), r.id);
+  const nuovaPos = o => q1("SELECT COALESCE(MAX(pos),0)+1 p FROM righe WHERE ordine_id=?", o).p;
+  const copia = (r, qta, pos) => Number(run("INSERT INTO righe(ordine_id,piatto_id,nome,categoria,reparto_id,prezzo,qta,uscita,varianti,pos) VALUES(?,?,?,?,?,?,?,?,?,?)", r.ordine_id, r.piatto_id, r.nome, r.categoria, r.reparto_id, r.prezzo, qta, r.uscita, JSON.stringify(r.varianti), pos).lastInsertRowid);
+
+  const SEP = ["-".repeat(COL)], dataIt = () => { const [d, h] = adesso().split(" "); return d.split("-").reverse().join("/") + " " + h.slice(0, 5); };
+  const nomeOrdine = o => o.tipo === "sala" ? "TAVOLO " + o.tavolo : o.tipo === "asporto" ? "ASPORTO " + o.ora : "BANCO";
+  function accoda(reparto_id, titolo, contenuto) {
+    const rep = q1("SELECT * FROM reparti WHERE id=?", reparto_id) ?? no("Reparto non trovato"), ok = rep.tipo && rep.indirizzo;
+    const id = Number(run("INSERT INTO stampe(reparto_id,titolo,contenuto,stato,errore,creata,creata_ms) VALUES(?,?,?,?,?,?,?)", reparto_id, titolo, JSON.stringify(contenuto), ok ? "attesa" : "errore", ok ? "" : "stampante non configurata", adesso(), Date.now()).lastInsertRowid);
+    return { id, reparto: rep.nome, titolo, contenuto, configurata: !!ok };
+  }
+  function comande(o, rs, annullo) {
+    return [...Map.groupBy(rs, r => r.reparto_id)].map(([rep, ls]) => {
+      const nome = q1("SELECT nome FROM reparti WHERE id=?", rep).nome, c = [];
+      if (annullo) c.push(["*** ANNULLO ***", 2]);
+      c.push([nomeOrdine(o), 2], [`Numero: ${o.numero}${o.coperti ? "   Coperti: " + o.coperti : ""}   Stampante: ${nome.toUpperCase()}`], SEP, [`Pezzi: ${ls.reduce((s, r) => s + r.qta, 0)}`], SEP);
+      for (const [u, us] of Map.groupBy(ls, r => r.uscita)) {
+        if (o.tipo === "sala") c.push([`--- USCITA ${u} ---`]);
+        for (const r of us) c.push([`${r.qta} ${r.nome.toUpperCase()}`, 1], ...r.varianti.map(v => ["   " + v.t, 1]));
+      }
+      c.push(SEP, [dataIt()]);
+      if (o.cliente) c.push([o.cliente, 1]);
+      if (o.ora) c.push(["RITIRO " + o.ora, 1]);
+      return accoda(rep, (annullo ? "Annullo " : "Comanda ") + nomeOrdine(o).toLowerCase(), c);
+    });
+  }
+  function invia(o) {
+    const rs = daInviare(righe(o.id));
+    if (!rs.length) return [];
+    const s = comande(o, rs);
+    run("UPDATE righe SET inviata=1 WHERE ordine_id=? AND annullata=0", o.id);
+    if (o.stato !== "aperto") run("UPDATE ordini SET stato='aperto' WHERE id=?", o.id);
+    return s;
+  }
+  function cliente(nome, tel) {
+    nome = testo(nome, 40, "Nome cliente"); tel = testo(tel, 20, "Telefono", true);
+    const c = tel ? q1("SELECT id FROM clienti WHERE tel=? AND nome=? COLLATE NOCASE", tel, nome) : q1("SELECT id FROM clienti WHERE nome=? COLLATE NOCASE AND tel=''", nome);
+    return c?.id ?? Number(run("INSERT INTO clienti(nome,tel) VALUES(?,?)", nome, tel).lastInsertRowid);
+  }
+  const libero = t => { if (q1(`SELECT 1 FROM ordini WHERE tavolo_id=? AND ${APERTI}`, t)) no("Il tavolo è occupato"); return q1("SELECT id FROM tavoli WHERE id=?", t)?.id ?? no("Tavolo non trovato"); };
+  const esiste = (tab, id, cosa) => q1(`SELECT id FROM ${tab} WHERE id=?`, id)?.id ?? no(cosa + " non trovato");
+
+  const AZIONI = {
+    "ordine/nuovo"({ tipo, tavolo, coperti, ora, nome, tel }) {
+      if (!["sala", "asporto", "banco"].includes(tipo)) no("Tipo non valido");
+      const g = giornata(), n = q1("SELECT COALESCE(MAX(numero),0)+1 n FROM ordini WHERE giorno=?", g).n, sala = tipo === "sala", asp = tipo === "asporto";
+      const cop = sala ? intero(coperti, 1, 99, "Numero di coperti") : 0;
+      const id = Number(run("INSERT INTO ordini(giorno,numero,tipo,tavolo_id,coperti,cliente_id,ora,creato) VALUES(?,?,?,?,?,?,?,?)", g, n, tipo, sala ? libero(tavolo) : null, cop, asp ? cliente(nome, tel) : null, asp ? orario(ora) : null, adesso()).lastInsertRowid);
+      const p = +imp().coperto;
+      if (sala && p) run("INSERT INTO righe(ordine_id,nome,prezzo,qta,uscita,pos) VALUES(?,'Coperto',?,?,0,0)", id, p, cop);
+      return { ordine: id };
+    },
+    "riga/aggiungi"({ ordine: oid, piatto, uscita }) {
+      const o = ordine(oid), u = o.tipo === "sala" ? intero(uscita, 1, 6, "Uscita") : 1;
+      const p = q1("SELECT p.*,c.nome categoria,COALESCE(p.reparto_id,c.reparto_id) rep FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.id=? AND p.attivo=1", piatto) ?? no("Piatto non trovato");
+      const l = q1("SELECT * FROM righe WHERE ordine_id=? AND annullata=0 ORDER BY id DESC LIMIT 1", oid);
+      if (l && !l.inviata && l.piatto_id === p.id && l.varianti === "[]" && l.uscita === u && l.prezzo === p.prezzo) { run("UPDATE righe SET qta=qta+1 WHERE id=?", l.id); return { riga: l.id }; }
+      return { riga: copia({ ordine_id: oid, piatto_id: p.id, nome: p.nome, categoria: p.categoria, reparto_id: p.rep, prezzo: p.prezzo, uscita: u, varianti: [] }, 1, nuovaPos(oid)) };
+    },
+    "riga/variante"({ riga: id, variante, senza }) {
+      const r = modificabile(id), v = q1("SELECT * FROM varianti WHERE id=? AND attivo=1", variante) ?? no("Variante non trovata");
+      const t = v.evidenza ? v.nome.toUpperCase() : (senza ? "SENZA " : "+ ") + v.nome, i = r.varianti.findIndex(x => x.t === t);
+      i >= 0 ? r.varianti.splice(i, 1) : r.varianti.push({ t, p: senza && !v.evidenza ? 0 : v.prezzo });
+      salvaVar(r); return { riga: id };
+    },
+    "riga/nota"({ riga: id, testo: t }) {
+      const r = modificabile(id); r.varianti = r.varianti.filter(v => !v.t.startsWith("* "));
+      t = testo(t, 60, "Nota", true); if (t) r.varianti.push({ t: "* " + t, p: 0 });
+      salvaVar(r); return { riga: id };
+    },
+    "riga/qta"({ riga: id, delta }) {
+      const r = riga(id); if (delta !== 1 && delta !== -1) no("Quantità non valida");
+      if (!r.reparto_id) {
+        const n = intero(r.qta + delta, 1, 99, "Numero di coperti");
+        run("UPDATE righe SET qta=? WHERE id=?", n, id); run("UPDATE ordini SET coperti=? WHERE id=?", n, r.ordine_id); return { riga: id };
+      }
+      if (r.inviata) { if (delta < 0) no("Riga già inviata: usa Togli"); return { riga: copia(r, 1, nuovaPos(r.ordine_id)) }; }
+      run("UPDATE righe SET qta=? WHERE id=?", intero(r.qta + delta, 1, 99, "Quantità"), id); return { riga: id };
+    },
+    "riga/separa"({ riga: id }) {
+      const r = modificabile(id); if (r.qta < 2) no("C'è un solo pezzo");
+      run("UPDATE righe SET qta=qta-1 WHERE id=?", id);
+      const dopo = q1("SELECT MIN(pos) p FROM righe WHERE ordine_id=? AND pos>?", r.ordine_id, r.pos).p ?? r.pos + 2;
+      return { riga: copia(r, 1, (r.pos + dopo) / 2) };
+    },
+    "riga/togli"({ riga: id }) {
+      const r = riga(id);
+      if (!r.inviata || !r.reparto_id) { run("DELETE FROM righe WHERE id=?", id); return {}; }
+      run("UPDATE righe SET annullata=1 WHERE id=?", id); return { stampe: comande(r.o, [r], true) };
+    },
+    "ordine/invia"({ ordine: id }) { const s = invia(ordine(id)); return s.length ? { stampe: s } : no("Niente da inviare"); },
+    "ordine/preconto"({ ordine: id }) {
+      const o = ordine(id), rs = righe(id), i = imp(); if (!rs.length) no("L'ordine è vuoto");
+      const c = [[i.intestazione, 2], [`${nomeOrdine(o)}   Numero: ${o.numero}`], [dataIt()], ["----- NON FISCALE -----"], ...rs.flatMap(r => [[colonne(`${r.qta} ${r.nome}`, eur(r.qta * r.prezzo))], ...r.varianti.map(v => [v.p ? colonne("   " + v.t, eur(r.qta * v.p)) : "   " + v.t])]), SEP, [`TOTALE EUR ${eur(totale(rs))}`, 2]];
+      if (o.tipo === "sala") run("UPDATE ordini SET stato='conto' WHERE id=?", id);
+      return { stampe: [accoda(+i.reparto_conto, "Preconto " + nomeOrdine(o).toLowerCase(), c)] };
+    },
+    "ordine/incassa"({ ordine: id, pagamento, atteso }) {
+      if (!["Contanti", "Carta"].includes(pagamento)) no("Pagamento non valido");
+      const o = ordine(id), rs = righe(id), t = totale(rs); if (!rs.length) no("L'ordine è vuoto");
+      if (atteso !== t) no("Il totale è cambiato: ricontrolla");
+      let s = []; if (daInviare(rs).length) { if (o.tipo !== "banco") no("Ci sono piatti non ancora inviati ai reparti"); s = invia(o); }
+      run("UPDATE ordini SET stato='chiuso',pagamento=?,totale=?,chiuso=? WHERE id=?", pagamento, t, adesso(), id);
+      return { stampe: s, chiuso: t };
+    },
+    "ordine/annulla"({ ordine: id }) {
+      const o = ordine(id), rs = righe(id).filter(r => r.reparto_id && r.inviata);
+      run("UPDATE ordini SET stato='annullato',totale=?,chiuso=? WHERE id=?", totale(righe(id)), adesso(), id);
+      return { stampe: comande(o, rs, true) };
+    },
+    "ordine/pronto"({ ordine: id }) { const o = ordine(id); if (o.tipo !== "asporto") no("Solo per l'asporto"); if (daInviare(righe(id)).length) no("Ci sono piatti non ancora inviati ai reparti"); run("UPDATE ordini SET stato='pronto' WHERE id=?", id); return {}; },
+    "ordine/sposta"({ ordine: id, tavolo }) { if (ordine(id).tipo !== "sala") no("Solo per la sala"); run("UPDATE ordini SET tavolo_id=? WHERE id=?", libero(tavolo), id); return {}; },
+    "tavolo/posizione"({ id, x, y }) { if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) no("Posizione non valida"); run("UPDATE tavoli SET x=?,y=? WHERE id=?", x, y, id); return {}; },
+    "piatto/salva"({ id, nome, prezzo, categoria, reparto }) {
+      const a = [testo(nome, 40, "Nome"), intero(prezzo, 0, 100000, "Prezzo"), esiste("categorie", categoria, "Categoria"), reparto ? esiste("reparti", reparto, "Reparto") : null];
+      id ? run("UPDATE piatti SET nome=?,prezzo=?,categoria_id=?,reparto_id=? WHERE id=?", ...a, id) : run("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES(?,?,?,?)", ...a); return {};
+    },
+    "piatto/togli"({ id }) { run("UPDATE piatti SET attivo=0 WHERE id=?", id); return {}; },
+    "variante/salva"({ id, nome, prezzo }) { const a = [testo(nome, 30, "Nome"), intero(prezzo, 0, 100000, "Prezzo")]; id ? run("UPDATE varianti SET nome=?,prezzo=? WHERE id=?", ...a, id) : run("INSERT INTO varianti(nome,prezzo) VALUES(?,?)", ...a); return {}; },
+    "variante/togli"({ id }) { run("UPDATE varianti SET attivo=0 WHERE id=?", id); return {}; },
+    "categoria/reparto"({ id, reparto }) { run("UPDATE categorie SET reparto_id=? WHERE id=?", esiste("reparti", reparto, "Reparto"), id); return {}; },
+    "reparto/salva"({ id, nome, tipo, indirizzo, porta }) {
+      nome = testo(nome, 20, "Nome reparto"); if (!["", "rete", "windows"].includes(tipo)) no("Collegamento non valido");
+      indirizzo = testo(indirizzo, 120, "Indirizzo", !tipo);
+      if (tipo === "rete" && !/^[a-z0-9.-]+$/i.test(indirizzo)) no("Indirizzo di rete non valido");
+      if (q1("SELECT 1 FROM reparti WHERE nome=? COLLATE NOCASE AND id<>?", nome, id ?? 0)) no("Esiste già un reparto con questo nome");
+      const a = [nome, tipo, indirizzo, intero(porta, 1, 65535, "Numero di porta")];
+      id ? run("UPDATE reparti SET nome=?,tipo=?,indirizzo=?,porta=? WHERE id=?", ...a, id) : run("INSERT INTO reparti(nome,tipo,indirizzo,porta) VALUES(?,?,?,?)", ...a); return {};
+    },
+    "reparto/prova"({ id }) { const r = q1("SELECT * FROM reparti WHERE id=?", id) ?? no("Reparto non trovato"); return { stampe: [accoda(id, "Prova " + r.nome, [["PROVA STAMPA", 2], ["Reparto: " + r.nome, 1], [dataIt()], ["Accenti: crocchè, caffè, menù"], ["1234567890".repeat(5).slice(0, COL)]])] }; },
+    "stampa/ripeti"({ id }) { const j = q1("SELECT * FROM stampe WHERE id=?", id) ?? no("Stampa non trovata"); const c = JSON.parse(j.contenuto).filter(r => r[0] !== "*** RISTAMPA ***"); if (j.stato !== "stampata") run("UPDATE stampe SET stato='archiviata' WHERE id=?", id); return { stampe: [accoda(j.reparto_id, j.titolo, [["*** RISTAMPA ***", 1], ...c])] }; },
+    "stampa/archivia"({ id }) { run("UPDATE stampe SET stato='archiviata' WHERE id=? AND stato IN('errore','attesa')", id); return {}; },
+    "cliente/salva"({ id, nome, tel, note }) { run("UPDATE clienti SET nome=?,tel=?,note=? WHERE id=?", testo(nome, 40, "Nome"), testo(tel, 20, "Telefono", true), testo(note, 200, "Note", true), id); return {}; },
+    "cliente/elimina"({ id }) { if (q1(`SELECT 1 FROM ordini WHERE cliente_id=? AND ${APERTI}`, id)) no("Il cliente ha un ordine aperto"); run("DELETE FROM clienti WHERE id=?", id); return {}; },
+    "impostazioni/salva"(b) {
+      const v = { intestazione: testo(b.intestazione, 24, "Intestazione"), coperto: intero(b.coperto, 0, 10000, "Coperto"), asporto_da: orario(b.asporto_da), asporto_a: orario(b.asporto_a), asporto_passo: intero(b.asporto_passo, 5, 60, "Intervallo"), reparto_conto: esiste("reparti", b.reparto_conto, "Reparto") };
+      if (v.asporto_da >= v.asporto_a) no("L'orario di fine deve essere dopo l'inizio");
+      for (const [k, x] of Object.entries(v)) run("UPDATE impostazioni SET valore=? WHERE chiave=?", String(x), k); return {};
+    }
+  };
+  const problemi = () => qq("SELECT s.id,s.titolo,s.stato,s.errore,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id WHERE s.stato='errore' OR (s.stato='attesa' AND s.errore<>'') ORDER BY s.id");
+  const stato = () => ({
+    giorno: giornata(), impostazioni: imp(), cartella: dir, reparti: qq("SELECT * FROM reparti ORDER BY id"), categorie: qq("SELECT * FROM categorie ORDER BY ordine,id"),
+    piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq("SELECT * FROM tavoli ORDER BY numero"),
+    ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id); return { ...o, righe: rs.map(r => ({ ...r, tot: totRiga(r) })), totale: totale(rs), daInviare: daInviare(rs).length }; }), problemi: problemi()
+  });
+  function statistiche(da, a) {
+    if (![da, a].every(d => /^\d{4}-\d\d-\d\d$/.test(d))) no("Date non valide");
+    const W = "o.stato='chiuso' AND o.giorno BETWEEN ? AND ?", g = (k, x = "") => qq(`SELECT ${k} k,COUNT(*) n,SUM(o.totale) tot${x} FROM ordini o WHERE ${W} GROUP BY 1 ORDER BY 1`, da, a);
+    const piatti = {}, varianti = {};
+    for (const r of qq(`SELECT r.* FROM righe r JOIN ordini o ON o.id=r.ordine_id WHERE ${W} AND r.annullata=0 AND r.reparto_id IS NOT NULL`, da, a)) {
+      r.varianti = JSON.parse(r.varianti); const p = piatti[r.nome] ??= { k: r.nome, cat: r.categoria, n: 0, tot: 0 }; p.n += r.qta; p.tot += totRiga(r);
+      for (const v of r.varianti) if (!v.t.startsWith("* ")) { const x = varianti[v.t] ??= { k: v.t, n: 0, tot: 0 }; x.n += r.qta; x.tot += r.qta * v.p; }
+    }
+    const ord = o => Object.values(o).sort((x, y) => y.n - x.n || y.tot - x.tot);
+    return {
+      totale: q1(`SELECT COUNT(*) n,COALESCE(SUM(totale),0) tot,COALESCE(SUM(coperti),0) cop,COALESCE(SUM(CASE WHEN tipo='sala' THEN totale END),0) sala FROM ordini o WHERE ${W}`, da, a),
+      annullati: q1("SELECT COUNT(*) n,COALESCE(SUM(totale),0) tot FROM ordini WHERE stato='annullato' AND giorno BETWEEN ? AND ?", da, a),
+      canali: g("o.tipo"), pagamenti: g("o.pagamento"), giorni: g("o.giorno", ",SUM(o.coperti) cop"), ore: g("substr(COALESCE(o.ora,substr(o.creato,12,5)),1,2)"), piatti: ord(piatti), varianti: ord(varianti)
+    };
+  }
+  const LETTURE = {
+    stato: () => stato(), problemi: () => problemi(), statistiche: p => statistiche(p.get("da"), p.get("a")),
+    stampe: () => qq("SELECT s.*,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id ORDER BY s.id DESC LIMIT 60").map(s => ({ ...s, contenuto: JSON.parse(s.contenuto) })),
+    clienti: p => { const c = `%${(p.get("cerca") || "").replace(/[%_\\]/g, "\\$&")}%`; return qq("SELECT c.*,COUNT(o.id) n,COALESCE(SUM(o.totale),0) tot,MAX(o.giorno) ultimo FROM clienti c LEFT JOIN ordini o ON o.cliente_id=c.id AND o.stato='chiuso' WHERE c.nome LIKE ? ESCAPE '\\' OR c.tel LIKE ? ESCAPE '\\' GROUP BY c.id ORDER BY c.nome COLLATE NOCASE LIMIT 300", c, c); }
+  };
+  const FILE = { "/": ["index.html", "text/html"], "/app.js": ["app.js", "text/javascript"], "/style.css": ["style.css", "text/css"] };
+  const server = http.createServer(async (req, res) => {
+    const manda = (c, o) => { res.writeHead(c, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); res.end(JSON.stringify(o)); };
+    try {
+      // Solo dal PC principale: rifiuta richieste arrivate con altri nomi o da altri siti.
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || "")) return manda(403, { errore: "Accesso consentito solo dal PC principale" });
+      const u = new URL(req.url, "http://localhost"), k = u.pathname.slice(5);
+      if (req.method === "GET" && Object.hasOwn(FILE, u.pathname)) {
+        const [f, t] = FILE[u.pathname];
+        res.writeHead(200, { "content-type": t + "; charset=utf-8", "cache-control": "no-cache", "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'" });
+        return res.end(fs.readFileSync(path.join(__dirname, "public", f)));
+      }
+      if (!u.pathname.startsWith("/api/")) return manda(404, { errore: "Pagina non trovata" });
+      if (req.method === "GET" && Object.hasOwn(LETTURE, k)) return manda(200, LETTURE[k](u.searchParams));
+      if (req.method !== "POST") return manda(404, { errore: "Richiesta non trovata" });
+      if (!/^application\/json/.test(req.headers["content-type"] || "")) return manda(415, { errore: "Formato non valido" });
+      let b = ""; req.setEncoding("utf8"); for await (const c of req) { b += c; if (b.length > 1e5) return manda(413, { errore: "Richiesta troppo grande" }); }
+      const dati = JSON.parse(b || "{}");
+      if (k === "backup") return manda(200, { file: backup(db, dir), stato: stato() });
+      if (!Object.hasOwn(AZIONI, k)) return manda(404, { errore: "Azione non trovata" });
+      const r = tx(db, () => AZIONI[k](dati));
+      if (r.stampe?.length) stampante.avvia();
+      manda(200, { ...r, stato: stato() });
+    } catch (e) {
+      if (e instanceof Errore) return manda(400, { errore: e.message });
+      console.error(e); manda(500, { errore: "Errore interno, operazione non salvata" });
+    }
+  });
+  stampante.avvia();
+  return { server, db, dir, chiudi() { stampante.chiudi(); server.closeAllConnections(); server.close(); db.close(); } };
+}
+module.exports = { crea };
+
+if (require.main === module) {
+  const porta = +process.env.PORTA || 8080, url = "http://localhost:" + porta;
+  const dir = process.env.DATI || (process.platform === "win32" ? path.join(process.env.LOCALAPPDATA || os.homedir(), "GestionaleRistorante") : path.join(__dirname, "dati"));
+  const browser = () => { if (process.platform === "win32" && !process.env.SENZA_BROWSER) exec(`start "" msedge --app=${url} || start "" ${url}`); };
+  const app = crea(dir);
+  app.server.on("error", e => {
+    if (e.code === "EADDRINUSE") { console.log("Il gestionale è già aperto."); browser(); setTimeout(() => process.exit(0), 2000); }
+    else { console.error(e.message); process.exit(1); }
+  });
+  app.server.listen(porta, "127.0.0.1", () => {
+    try { backup(app.db, dir); } catch (e) { console.error("BACKUP NON RIUSCITO:", e.message); }
+    console.log(`Gestionale attivo su ${url}\nDati in: ${dir}\nNon chiudere questa finestra durante il servizio.`); browser();
+  });
+}
