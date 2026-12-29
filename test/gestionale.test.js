@@ -30,7 +30,7 @@ test("ogni reparto riceve solo i suoi piatti", async () => {
   const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 2 })).ordine;
   for (const n of ["Praga", "Tagliata di scottona", "Fanta", "Cheesecake"]) await si("riga/aggiungi", { ordine: id, piatto: piatto(n), uscita: 1 });
   A.equal((await si("ordine/invia", { ordine: id })).stampe.map(s => s.reparto).sort().join(), "Bar,Brace,Cucina,Pizzeria");
-  await finche(() => fogli.length === 4); const b = fogli.find(f => f.includes("BRACE")); A.match(b, /TAGLIATA/); A.doesNotMatch(b, /PRAGA|COPERTO/);
+  await finche(() => fogli.length === 4); const b = fogli.find(f => f.includes("Stampante: BRACE")); A.match(b, /TAGLIATA/); A.doesNotMatch(b, /PRAGA|COPERTO/);
 });
 test("stampante spenta: avvisa, poi stampa una volta sola quando torna", async () => {
   const s = await stampanteFinta(), porta = s.address().port; await new Promise(r => s.close(r)); await collega(porta);
