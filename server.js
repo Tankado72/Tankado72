@@ -3,6 +3,7 @@ process.removeAllListeners("warning"); // node:sqlite e' marcato sperimentale: l
 const http = require("node:http"), fs = require("node:fs"), path = require("node:path"), os = require("node:os");
 const { exec } = require("node:child_process");
 const { apri, tx, backup, adesso, giornata } = require("./db");
+const leggiBackup = require("./importa"), { chiave } = leggiBackup;
 const coda = require("./stampa"), { COL, colonne, elencoWindows } = coda;
 
 class Errore extends Error {}
@@ -173,6 +174,7 @@ function crea(dir, opz = {}) {
     "reparto/prova"({ id }) { const r = q1("SELECT * FROM reparti WHERE id=?", id) ?? no("Reparto non trovato"); return { stampe: [accoda(id, "Prova " + r.nome, [["PROVA STAMPA", 2], ["Reparto: " + r.nome, 1], [dataIt()], ["Accenti: crocchè, caffè, menù"], ["1234567890".repeat(5).slice(0, COL)]])] }; },
     "stampa/ripeti"({ id }) { const j = q1("SELECT * FROM stampe WHERE id=?", id) ?? no("Stampa non trovata"); const c = JSON.parse(j.contenuto).filter(r => r[0] !== "*** RISTAMPA ***"); if (j.stato !== "stampata") run("UPDATE stampe SET stato='archiviata' WHERE id=?", id); return { stampe: [accoda(j.reparto_id, j.titolo, [["*** RISTAMPA ***", 1], ...c])] }; },
     "stampa/archivia"({ id }) { run("UPDATE stampe SET stato='archiviata' WHERE id=? AND stato IN('errore','attesa')", id); return {}; },
+    "storico/togli"() { run("DELETE FROM storico_righe"); run("DELETE FROM storico_conti"); return {}; },
     "cliente/salva"({ id, nome, tel, note }) { run("UPDATE clienti SET nome=?,tel=?,note=? WHERE id=?", testo(nome, 40, "Nome"), testo(tel, 20, "Telefono", true), testo(note, 200, "Note", true), id); return {}; },
     "cliente/elimina"({ id }) { if (q1(`SELECT 1 FROM ordini WHERE cliente_id=? AND ${APERTI}`, id)) no("Il cliente ha un ordine aperto"); run("DELETE FROM clienti WHERE id=?", id); return {}; },
     "impostazioni/salva"(b) {
@@ -187,23 +189,45 @@ function crea(dir, opz = {}) {
     piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq("SELECT * FROM tavoli ORDER BY numero"),
     ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id); return { ...o, righe: rs.map(r => ({ ...r, tot: totRiga(r) })), totale: totale(rs), daInviare: daInviare(rs).length }; }), problemi: problemi()
   });
+  // Fino all'ultimo giorno importato valgono i conti di QuickConto, dal giorno dopo gli ordini di questo programma: mai entrambi.
+  const storicoFino = () => q1("SELECT MAX(giorno) g FROM storico_conti").g || "";
+  const storico = () => ({ fino: storicoFino(), anni: qq("SELECT substr(giorno,1,4) k,COUNT(*) n,SUM(totale) tot,SUM(coperti) cop FROM storico_conti GROUP BY 1 ORDER BY 1") });
+  function importa(buf) {
+    const conti = leggiBackup(buf);
+    backup(db, dir);
+    tx(db, () => {
+      run("DELETE FROM storico_righe"); run("DELETE FROM storico_conti");
+      const c = db.prepare("INSERT INTO storico_conti(giorno,ora,tipo,coperti,totale,sconto) VALUES(?,?,?,?,?,?)"), r = db.prepare("INSERT INTO storico_righe VALUES(?,?,?,?,?,?)");
+      for (const x of conti) { const id = c.run(x.giorno, x.ora, x.tipo, x.coperti, x.totale, x.sconto).lastInsertRowid; for (const y of x.righe) r.run(id, y.piatto, y.nome, y.categoria, y.qta, y.tot); }
+    });
+    return storico();
+  }
   function statistiche(da, a) {
     if (![da, a].every(d => /^\d{4}-\d\d-\d\d$/.test(d))) no("Date non valide");
-    const W = "o.stato='chiuso' AND o.giorno BETWEEN ? AND ?", g = (k, x = "") => qq(`SELECT ${k} k,COUNT(*) n,SUM(o.totale) tot${x} FROM ordini o WHERE ${W} GROUP BY 1 ORDER BY 1`, da, a);
-    const piatti = {}, varianti = {};
-    for (const r of qq(`SELECT r.* FROM righe r JOIN ordini o ON o.id=r.ordine_id WHERE ${W} AND r.annullata=0 AND r.reparto_id IS NOT NULL`, da, a)) {
-      r.varianti = JSON.parse(r.varianti); const p = piatti[r.nome] ??= { k: r.nome, cat: r.categoria, n: 0, tot: 0 }; p.n += r.qta; p.tot += totRiga(r);
-      for (const v of r.varianti) if (!v.t.startsWith("* ")) { const x = varianti[v.t] ??= { k: v.t, n: 0, tot: 0 }; x.n += r.qta; x.tot += r.qta * v.p; }
+    const fino = storicoFino(), W = "o.stato='chiuso' AND o.giorno>? AND o.giorno BETWEEN ? AND ?", WS = "giorno BETWEEN ? AND ?";
+    const T = "COUNT(*) n,COALESCE(SUM(totale),0) tot,COALESCE(SUM(coperti),0) cop";
+    const unisci = (...liste) => { const m = new Map(); for (const r of liste.flat()) { const x = m.get(r.k); if (x) { x.n += r.n; x.tot += r.tot; x.cop += r.cop; } else m.set(r.k, { ...r }); } return [...m.values()].sort((x, y) => String(x.k) < String(y.k) ? -1 : 1); };
+    const g = (k, ks = k) => unisci(qq(`SELECT ${k} k,${T} FROM ordini o WHERE ${W} GROUP BY 1`, fino, da, a), qq(`SELECT ${ks} k,${T} FROM storico_conti o WHERE ${WS} GROUP BY 1`, da, a));
+    const lungo = (new Date(a) - new Date(da)) / 864e5 > 62, piatti = new Map(), varianti = new Map();
+    const menu = new Map(qq("SELECT p.nome,c.nome cat FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.attivo=1").map(p => [chiave(p.nome), p]));
+    const piu = (m, nome, cat, n, tot) => { const k = chiave(nome), x = m.get(k); if (x) { x.n += n; x.tot += tot; } else m.set(k, { k: nome, cat, n, tot }); };
+    for (const r of qq(`SELECT r.* FROM righe r JOIN ordini o ON o.id=r.ordine_id WHERE ${W} AND r.annullata=0 AND r.reparto_id IS NOT NULL`, fino, da, a)) {
+      r.varianti = JSON.parse(r.varianti); piu(piatti, r.nome, r.categoria, r.qta, totRiga(r));
+      for (const v of r.varianti) if (!v.t.startsWith("* ")) piu(varianti, v.t, null, r.qta, r.qta * v.p);
     }
-    const ord = o => Object.values(o).sort((x, y) => y.n - x.n || y.tot - x.tot);
+    for (const r of qq(`SELECT r.piatto,r.nome,r.categoria,SUM(r.qta) n,SUM(r.tot) tot FROM storico_righe r JOIN storico_conti o ON o.id=r.conto_id WHERE ${WS} GROUP BY 1,2,3 ORDER BY n DESC`, da, a)) {
+      const p = r.piatto && menu.get(chiave(r.nome)); piu(r.piatto ? piatti : varianti, p ? p.nome : r.nome, p ? p.cat : r.categoria, Math.round(r.n * 10) / 10, r.tot);
+    }
+    const ord = m => [...m.values()].sort((x, y) => y.n - x.n || y.tot - x.tot), canali = g("o.tipo"), tutto = unisci(canali.map(c => ({ ...c, k: "" })))[0] || { n: 0, tot: 0, cop: 0 };
     return {
-      totale: q1(`SELECT COUNT(*) n,COALESCE(SUM(totale),0) tot,COALESCE(SUM(coperti),0) cop,COALESCE(SUM(CASE WHEN tipo='sala' THEN totale END),0) sala FROM ordini o WHERE ${W}`, da, a),
-      annullati: q1("SELECT COUNT(*) n,COALESCE(SUM(totale),0) tot FROM ordini WHERE stato='annullato' AND giorno BETWEEN ? AND ?", da, a),
-      canali: g("o.tipo"), pagamenti: g("o.pagamento"), giorni: g("o.giorno", ",SUM(o.coperti) cop"), ore: g("substr(COALESCE(o.ora,substr(o.creato,12,5)),1,2)"), piatti: ord(piatti), varianti: ord(varianti)
+      fino, totale: { ...tutto, sala: canali.find(c => c.k === "sala")?.tot || 0 }, sconti: q1(`SELECT COALESCE(SUM(sconto),0) s FROM storico_conti WHERE ${WS}`, da, a).s,
+      annullati: q1("SELECT COUNT(*) n FROM ordini WHERE stato='annullato' AND giorno>? AND giorno BETWEEN ? AND ?", fino, da, a),
+      canali, pagamenti: g("o.pagamento", "''"), perMese: lungo, anni: da.slice(0, 4) === a.slice(0, 4) ? [] : g("substr(o.giorno,1,4)"), giorni: g(lungo ? "substr(o.giorno,1,7)" : "o.giorno"),
+      ore: g("substr(COALESCE(o.ora,substr(o.creato,12,5)),1,2)", "COALESCE(substr(o.ora,1,2),'')"), piatti: ord(piatti), varianti: ord(varianti)
     };
   }
   const LETTURE = {
-    "stampanti-windows": () => elencoWindows(), stato: () => stato(), problemi: () => problemi(), statistiche: p => statistiche(p.get("da"), p.get("a")),
+    "stampanti-windows": () => elencoWindows(), storico: () => storico(), stato: () => stato(), problemi: () => problemi(), statistiche: p => statistiche(p.get("da"), p.get("a")),
     stampe: () => qq("SELECT s.*,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id ORDER BY s.id DESC LIMIT 60").map(s => ({ ...s, contenuto: JSON.parse(s.contenuto) })),
     clienti: p => { const c = `%${(p.get("cerca") || "").replace(/[%_\\]/g, "\\$&")}%`; return qq("SELECT c.*,COUNT(o.id) n,COALESCE(SUM(o.totale),0) tot,MAX(o.giorno) ultimo FROM clienti c LEFT JOIN ordini o ON o.cliente_id=c.id AND o.stato='chiuso' WHERE c.nome LIKE ? ESCAPE '\\' OR c.tel LIKE ? ESCAPE '\\' GROUP BY c.id ORDER BY c.nome COLLATE NOCASE LIMIT 300", c, c); }
   };
@@ -222,6 +246,11 @@ function crea(dir, opz = {}) {
       if (!u.pathname.startsWith("/api/")) return manda(404, { errore: "Pagina non trovata" });
       if (req.method === "GET" && Object.hasOwn(LETTURE, k)) return manda(200, await LETTURE[k](u.searchParams));
       if (req.method !== "POST") return manda(404, { errore: "Richiesta non trovata" });
+      if (k === "importa") {
+        if (req.headers["content-type"] !== "application/zip") return manda(415, { errore: "Formato non valido" });
+        const pezzi = []; let n = 0; for await (const c of req) { n += c.length; if (n > 60e6) return manda(413, { errore: "File troppo grande" }); pezzi.push(c); }
+        return manda(200, importa(Buffer.concat(pezzi)));
+      }
       if (!/^application\/json/.test(req.headers["content-type"] || "")) return manda(415, { errore: "Formato non valido" });
       let b = ""; req.setEncoding("utf8"); for await (const c of req) { b += c; if (b.length > 1e5) return manda(413, { errore: "Richiesta troppo grande" }); }
       const dati = JSON.parse(b || "{}");
@@ -231,7 +260,7 @@ function crea(dir, opz = {}) {
       if (r.stampe?.length) stampante.avvia();
       manda(200, { ...r, stato: stato() });
     } catch (e) {
-      if (e instanceof Errore) return manda(400, { errore: e.message });
+      if (e instanceof Errore || e instanceof leggiBackup.FormatoErrato) return manda(400, { errore: e.message });
       console.error(e); manda(500, { errore: "Errore interno, operazione non salvata" });
     }
   });

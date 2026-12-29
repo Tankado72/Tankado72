@@ -21,6 +21,13 @@ CREATE INDEX righe_ordine ON righe(ordine_id);
 CREATE TABLE stampe(id INTEGER PRIMARY KEY, reparto_id INTEGER NOT NULL, titolo TEXT NOT NULL, contenuto TEXT NOT NULL, stato TEXT NOT NULL, errore TEXT NOT NULL DEFAULT '', creata TEXT NOT NULL, creata_ms INTEGER NOT NULL);
 CREATE INDEX stampe_stato ON stampe(stato);
 PRAGMA user_version=1;`;
+// v2: conti importati dal vecchio programma, tenuti separati dagli ordini veri
+const SCHEMA2 = `
+CREATE TABLE storico_conti(id INTEGER PRIMARY KEY, giorno TEXT NOT NULL, ora TEXT, tipo TEXT NOT NULL, coperti INTEGER NOT NULL, totale INTEGER NOT NULL, sconto INTEGER NOT NULL);
+CREATE INDEX storico_giorno ON storico_conti(giorno);
+CREATE TABLE storico_righe(conto_id INTEGER NOT NULL REFERENCES storico_conti(id) ON DELETE CASCADE, piatto INTEGER NOT NULL, nome TEXT NOT NULL, categoria TEXT, qta REAL NOT NULL, tot INTEGER NOT NULL);
+CREATE INDEX storico_righe_conto ON storico_righe(conto_id);
+PRAGMA user_version=2;`;
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -32,7 +39,9 @@ function apri(dir) {
   fs.mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(path.join(dir, "gestionale.db"));
   db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;");
-  if (db.prepare("PRAGMA user_version").get().user_version === 0) tx(db, () => { db.exec(SCHEMA); require("./seed")(db); });
+  const v = () => db.prepare("PRAGMA user_version").get().user_version;
+  if (v() === 0) tx(db, () => { db.exec(SCHEMA); require("./seed")(db); });
+  if (v() === 1) tx(db, () => db.exec(SCHEMA2));
   return db;
 }
 function tx(db, f) {

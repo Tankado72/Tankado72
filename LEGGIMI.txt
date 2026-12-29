@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.3
+GESTIONALE RISTORANTE - versione base 0.4
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
@@ -19,6 +19,10 @@ Stanno in %LOCALAPPDATA%\GestionaleRistorante, fuori dalla cartella del programm
 A ogni avvio si crea una copia in "backup" (restano le ultime 60). Copiale anche su una chiavetta.
 Per ripristinare: chiudi il programma, elimina gestionale.db-wal e gestionale.db-shm se ci sono,
 sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
+
+STATISTICHE DI QUICKCONTO
+Impostazioni > Statistiche di QuickConto: scegli lo ZIP del backup. Si puo' ripetere: sostituisce l'importazione precedente.
+Fino all'ultimo giorno importato contano solo i dati di QuickConto, dal giorno dopo quelli di questo programma.
 
 AGGIORNARE
 Chiudi la finestra nera e sostituisci i file del programma. I dati non si toccano.

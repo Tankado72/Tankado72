@@ -108,3 +108,46 @@ test("ogni comanda riporta in piccolo le voci degli altri reparti", async () => 
 test("un solo reparto: nessuna sezione altri reparti", async () => {
   const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina") }); A.doesNotMatch(JSON.stringify((await si("ordine/invia", { ordine: id })).stampe), /ALTRI/);
 });
+// backup finto con la stessa struttura di QuickConto: nessun dato reale nel repository
+function backupFinto(conti, comande = []) {
+  const zlib = require("node:zlib"), C = (n, l) => ({ n, l }), arti = Array.from({ length: 15 }, (_, i) => C("ARTI" + String(i + 1).padStart(2, "0"), 100));
+  const dbf = (campi, rr) => { const l = 1 + campi.reduce((s, c) => s + c.l, 0), h = Buffer.alloc(32 + campi.length * 32 + 1); h[0] = 3; h.writeUInt32LE(rr.length, 4); h.writeUInt16LE(h.length, 8); h.writeUInt16LE(l, 10); campi.forEach((c, i) => { h.write(c.n, 32 + i * 32); h[32 + i * 32 + 11] = 67; h[32 + i * 32 + 16] = c.l; }); h[h.length - 1] = 13; return Buffer.concat([h, ...rr.map(r => Buffer.from((r.canc ? "*" : " ") + campi.map(c => String(r[c.n] ?? "").padEnd(c.l)).join(""), "latin1"))]); };
+  const file = { "POS1.POS\\POSPC25.DBF": dbf([C("IDCONTO", 7), C("SUBNUM", 2), C("DATADOC", 10), C("ORADOC", 4), C("TIPODOC", 2), ...arti, C("TOTALE", 16), C("COPERTI", 3), C("IDCOMANDA", 7)], conti), "POS1.POS/POS0025.DBF": dbf([C("IDCOMANDA", 7), C("TIPODOC", 2), C("ORADELIV", 4)], comande) };
+  const loc = [], cen = []; let off = 0;
+  for (const [n, d] of Object.entries(file)) { const z = zlib.deflateRawSync(d), l = Buffer.alloc(30), c = Buffer.alloc(46); l.writeUInt32LE(0x04034b50); l.writeUInt16LE(n.length, 26); c.writeUInt32LE(0x02014b50); c.writeUInt16LE(8, 10); c.writeUInt32LE(zlib.crc32(d), 16); c.writeUInt32LE(z.length, 20); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(off, 42); loc.push(l, Buffer.from(n), z); cen.push(c, Buffer.from(n)); off += 30 + n.length + z.length; }
+  const cd = Buffer.concat(cen), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(2, 10); e.writeUInt32LE(off, 16); return Buffer.concat([...loc, cd, e]);
+}
+const art = (cat, cod, nome, tot, qta) => cat + cod.padEnd(11) + nome.padEnd(40) + tot.padEnd(13) + "10".padEnd(6) + String(qta).padEnd(6);
+const importa = async b => { const r = await fetch(base + "/api/importa", { method: "POST", headers: { "content-type": "application/zip" }, body: b }); return { http: r.status, ...(await r.json()) }; };
+test("importa da QuickConto: conti su piu' record, sconti, mezzanotte, varianti, nessun doppio conteggio", async () => {
+  const b = backupFinto([
+    { IDCONTO: "1", DATADOC: "10/05/2025", ORADOC: "0030", TIPODOC: "PC", COPERTI: "2", TOTALE: "17.00", ARTI01: art("06", "##COPERTO##".slice(0, 11), "COPERTO", "4.00", "2.0"), ARTI02: art("01", "PIZZ00034", "MARGHERITA", "10.00", "2.0"), ARTI03: art("01", "####VAR####", "a ruota di carro!", "2.00", "2.0") },
+    { IDCONTO: "1", DATADOC: "10/05/2025", ORADOC: "0030", TIPODOC: "PC", COPERTI: "2", TOTALE: "17.00", ARTI01: art("05", "0001", "TIRAMISU'", "3.00", "1.0"), ARTI02: art("99", "##########", "SCONTO", "-2.00", "1.0") },
+    { IDCONTO: "2", DATADOC: "11/05/2025", ORADOC: "2100", TIPODOC: "TK", IDCOMANDA: "7", TOTALE: "5.00", ARTI01: art("01", "PIZZ00034", "MARGHERITA", "5.00", "1.0") },
+    { IDCONTO: "3", DATADOC: "11/05/2025", ORADOC: "2100", TIPODOC: "TK", TOTALE: "99.00", canc: true, ARTI01: art("01", "X", "X", "99.00", "1.0") }], [{ IDCOMANDA: "7", TIPODOC: "TK", ORADELIV: "2030" }]);
+  for (let i = 0; i < 2; i++) { const r = await importa(b); A.equal(r.http, 200, r.errore); A.deepEqual(r.anni, [{ k: "2025", n: 2, tot: 2200, cop: 2 }]); }
+  const x = await get("statistiche?da=2025-01-01&a=2025-12-31");
+  A.equal(x.totale.tot, 2200); A.equal(x.sconti, 200); A.deepEqual(x.ore.map(o => o.k), ["00", "20"]);
+  A.deepEqual(x.piatti.map(p => [p.k, p.cat, p.n, p.tot]), [["Margherita", "Pizze", 3, 1700], ["Tiramisù", "Dolci", 1, 300]]); A.deepEqual(x.varianti.map(v => [v.k, v.n]), [["A RUOTA DI CARRO", 2]]);
+  A.deepEqual((await get("statistiche?da=2025-05-01&a=2025-05-31")).giorni.map(g => g.k), ["2025-05-10", "2025-05-11"]);
+  // un ordine del programma nuovo, successivo all'ultimo giorno importato, si somma
+  const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Margherita") }); await si("ordine/incassa", { ordine: id, pagamento: "Carta", atteso: 500 });
+  const y = await get("statistiche?da=2000-01-01&a=" + st.giorno); A.equal(y.totale.tot, 2700); A.equal(y.piatti[0].n, 4);
+  // se QuickConto copre gia' quel giorno, l'ordine nuovo non si conta due volte
+  const [a, m, g] = st.giorno.split("-"); A.equal((await importa(backupFinto([{ IDCONTO: "1", DATADOC: `${g}/${m}/${a}`, ORADOC: "2000", TIPODOC: "PC", TOTALE: "5.00", ARTI01: art("01", "P", "MARGHERITA", "5.00", "1.0") }]))).http, 200);
+  A.equal((await get(`statistiche?da=${st.giorno}&a=${st.giorno}`)).totale.tot, 500);
+  await si("storico/togli"); A.equal((await get("storico")).anni.length, 0);
+});
+test("importa: dopo mezzanotte il conto resta nella sua serata", async () => {
+  const c = (id, d, h) => ({ IDCONTO: id, DATADOC: d, ORADOC: h, TIPODOC: "PC", TOTALE: "5.00", ARTI01: art("01", "P", "MARGHERITA", "5.00", "1.0") });
+  await importa(backupFinto([c("1", "10/05/2025", "2330"), c("2", "10/05/2025", "0010"), c("3", "11/05/2025", "0040"), c("4", "11/05/2025", "0110"), c("5", "11/05/2025", "2000")]));
+  A.deepEqual((await get("statistiche?da=2025-05-01&a=2025-05-31")).giorni.map(g => [g.k, g.n]), [["2025-05-10", 4], ["2025-05-11", 1]]);
+});
+test("un file sbagliato non cancella i dati importati", async () => {
+  await importa(backupFinto([{ IDCONTO: "1", DATADOC: "11/05/2025", ORADOC: "2000", TIPODOC: "PC", TOTALE: "5.00", ARTI01: art("01", "P", "MARGHERITA", "5.00", "1.0") }]));
+  A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
+});
+test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
+});

@@ -4,6 +4,7 @@ const S = { view: "sala", sala: null, cat: null, usc: 1, sel: null, senza: false
 const $ = q => document.querySelector(q);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const eur = c => ((c || 0) / 100).toFixed(2).replace(".", ",");
+const eurM = c => eur(c).replace(/\B(?=(\d{3})+,)/g, "."); // con migliaia, solo per leggere
 const cent = s => { const m = /^\s*(\d{1,4})(?:[.,](\d{1,2}))?\s*$/.exec(s); if (!m) throw Error("Scrivi il prezzo così: 8,50"); return +m[1] * 100 + +(m[2] || "0").padEnd(2, "0"); };
 const dataIt = g => g ? g.split("-").reverse().join("/") : "-";
 const ord = () => D.ordini.find(o => o.id === S.ord);
@@ -64,11 +65,12 @@ const VISTE = {
   banco() { const os = D.ordini.filter(o => o.tipo === "banco"); return `<div class="bar"><button class="pri" data-a="nuovoBanco">Nuova vendita</button></div><p class="mut">${os.length ? "Vendite in sospeso" : "Nessuna vendita in sospeso."}</p><div class="slots">${os.map(o => `<button class="${colore(o)}" data-a="apri" data-v="${o.id}">Vendita n. ${o.numero}<br>${eur(o.totale)} €</button>`).join("")}</div>`; },
   stat() {
     const x = S.extra, N = { sala: "Sala", asporto: "Asporto", banco: "Banco" }; if (!x?.totale) return "";
-    const t = x.totale, T = [["", 0], ["Conti", 1], ["Incasso €", 1], ["Media €", 1]], r = (xs, f) => xs.map(y => [f(y.k), y.n, eur(y.tot), eur(y.tot / y.n)]);
-    return `<div class="bar"><button data-a="periodo" data-v="0">Oggi</button><button data-a="periodo" data-v="1">Ieri</button><button data-a="periodo" data-v="7">Ultimi 7 giorni</button><button data-a="periodo" data-v="m">Mese</button><label>Dal <input type="date" data-c="da" value="${S.da}"></label><label>al <input type="date" data-c="a" value="${S.a}"></label></div>
-    <div class="tiles"><div>Incasso<b>${eur(t.tot)} €</b></div><div>Conti chiusi<b>${t.n}</b></div><div>Coperti<b>${t.cop}</b></div><div>Media per coperto<b>${t.cop ? eur(t.sala / t.cop) + " €" : "-"}</b></div><div>Ordini annullati<b>${x.annullati.n}</b></div></div>
-    ${t.n ? `<div class="stat2"><div><h2>Canale</h2>${tab(T, r(x.canali, k => N[k]))}<h2>Pagamento</h2>${tab(T, r(x.pagamenti, esc))}<h2>Fascia oraria</h2>${tab(T, r(x.ore, k => k + ":00"))}<h2>Giorni</h2>${tab(T, r(x.giorni, dataIt))}</div>
-    <div><h2>Piatti</h2>${tab([["Piatto", 0], ["Categoria", 0], ["Venduti", 1], ["Incasso €", 1]], x.piatti.map(p => [esc(p.k), esc(p.cat), p.n, eur(p.tot)]))}<h2>Varianti</h2>${tab([["Variante", 0], ["Volte", 1], ["Incasso €", 1]], x.varianti.map(p => [esc(p.k), p.n, eur(p.tot)]))}</div></div>` : `<p class="mut">Nessun conto chiuso in questo periodo.</p>`}`;
+    const t = x.totale, T = [["", 0], ["Conti", 1], ["Incasso €", 1], ["Media €", 1]], r = (xs, f) => xs.map(y => [f(y.k), y.n, eurM(y.tot), eurM(y.tot / y.n)]);
+    return `<div class="bar"><button data-a="periodo" data-v="0">Oggi</button><button data-a="periodo" data-v="1">Ieri</button><button data-a="periodo" data-v="7">Ultimi 7 giorni</button><button data-a="periodo" data-v="m">Mese</button><button data-a="periodo" data-v="y">Anno</button><button data-a="periodo" data-v="t">Tutto</button><label>Dal <input type="date" data-c="da" value="${S.da}"></label><label>al <input type="date" data-c="a" value="${S.a}"></label></div>
+    <div class="tiles"><div>Incasso<b>${eurM(t.tot)} €</b></div><div>Conti chiusi<b>${t.n}</b></div><div>Coperti<b>${t.cop}</b></div><div>Media per coperto<b>${t.cop ? eurM(t.sala / t.cop) + " €" : "-"}</b></div><div>Ordini annullati<b>${x.annullati.n}</b></div>${x.sconti ? `<div>Sconti già tolti<b>${eurM(x.sconti)} €</b></div>` : ""}</div>
+    ${x.fino && S.da <= x.fino ? `<p class="mut">Fino al ${dataIt(x.fino)} i dati vengono da QuickConto; dal giorno dopo da questo programma. Gli ordini annullati e i pagamenti di QuickConto non sono disponibili.</p>` : ""}
+    ${t.n ? `<div class="stat2"><div><h2>Canale</h2>${tab(T, r(x.canali, k => N[k]))}<h2>Pagamento</h2>${tab(T, r(x.pagamenti, k => esc(k || "Non indicato (QuickConto)")))}<h2>Fascia oraria</h2>${tab(T, r(x.ore, k => k ? k + ":00" : "Non indicata"))}${x.anni.length ? `<h2>Anni</h2>${tab(T, r(x.anni, esc))}` : ""}<h2>${x.perMese ? "Mesi" : "Giorni"}</h2>${tab(T, r(x.giorni, dataIt))}</div>
+    <div><h2>Piatti${x.piatti.length > 100 ? ` (primi 100 di ${x.piatti.length})` : ""}</h2>${tab([["Piatto", 0], ["Categoria", 0], ["Venduti", 1], ["Incasso €", 1]], x.piatti.slice(0, 100).map(p => [esc(p.k), esc(p.cat), p.n, eurM(p.tot)]))}<h2>Varianti${x.varianti.length > 50 ? " (prime 50)" : ""}</h2>${tab([["Variante", 0], ["Volte", 1], ["Incasso €", 1]], x.varianti.slice(0, 50).map(p => [esc(p.k), p.n, eurM(p.tot)]))}</div></div>` : `<p class="mut">Nessun conto chiuso in questo periodo.</p>`}`;
   },
   piatti() {
     return `<div class="bar"><button class="pri" data-a="piatto">Nuovo piatto</button><button class="pri" data-a="variante">Nuova variante</button></div>${D.categorie.map(c => `<h2>${esc(c.nome)}</h2>${tab([["Piatto", 0], ["Stampa in", 0], ["Prezzo €", 1], ["", 1]], D.piatti.filter(p => p.categoria_id === c.id).map(p => [esc(p.nome), esc(rep(p.reparto_id || c.reparto_id)), eur(p.prezzo), `<button data-a="piatto" data-v="${p.id}">Modifica</button>`]))}`).join("")}
@@ -84,7 +86,9 @@ const VISTE = {
   imp() {
     const i = D.impostazioni;
     return `<form data-f="imp"><div class="f2"><label>Intestazione del preconto<input name="intestazione" maxlength="24" required value="${esc(i.intestazione)}"></label><label>Coperto, euro (0 per non applicarlo)<input name="coperto" inputmode="decimal" required value="${eur(+i.coperto)}"></label><label>Asporto dalle<input name="asporto_da" type="time" required value="${i.asporto_da}"></label><label>Asporto fino alle<input name="asporto_a" type="time" required value="${i.asporto_a}"></label><label>Un orario ogni (minuti)<input name="asporto_passo" type="number" min="5" max="60" required value="${i.asporto_passo}"></label><label>Il preconto stampa in<select name="reparto_conto">${opz(D.reparti, +i.reparto_conto)}</select></label></div><button class="pri">Salva impostazioni</button></form>
-    <h2>Dati e backup</h2><p>I dati sono in: <b>${esc(D.cartella)}</b><br>A ogni avvio viene fatta una copia nella sottocartella <b>backup</b>. Copiala spesso anche su una chiavetta: contiene dati dei clienti.</p><button data-a="backup">Fai un backup adesso</button>`;
+    <h2>Dati e backup</h2><p>I dati sono in: <b>${esc(D.cartella)}</b><br>A ogni avvio viene fatta una copia nella sottocartella <b>backup</b>. Copiala spesso anche su una chiavetta: contiene dati dei clienti.</p><button data-a="backup">Fai un backup adesso</button>
+    <h2>Statistiche di QuickConto</h2>${S.extra?.anni?.length ? `<p>Importate fino al <b>${dataIt(S.extra.fino)}</b>. Per quei giorni le statistiche usano solo QuickConto. Importando un backup più recente, questi dati vengono sostituiti.</p>${tab([["Anno", 0], ["Conti", 1], ["Coperti", 1], ["Incasso €", 1]], S.extra.anni.map(y => [y.k, y.n, y.cop, eurM(y.tot)]))}` : `<p>Scegli il file ZIP creato dal pulsante Backup di QuickConto. Vengono letti solo i conti, non i clienti.</p>`}
+    <div class="bar"><label>Backup ZIP <input type="file" accept=".zip,.ZIP" data-c="importa"></label>${S.extra?.anni?.length ? `<button class="del" data-a="togliStorico">Togli i dati importati</button>` : ""}</div>`;
   }
 };
 function vOrdine() {
@@ -107,6 +111,7 @@ async function carica() {
   const v = S.view;
   if (v === "stat") { S.da ??= D.giorno; S.a ??= D.giorno; S.extra = await leggi(`statistiche?da=${S.da}&a=${S.a}`); }
   else if (v === "clienti") S.extra = await leggi("clienti?cerca=" + encodeURIComponent(S.cerca));
+  else if (v === "imp") S.extra = await leggi("storico");
   else if (v === "stampe") S.extra = await leggi("stampe");
 }
 const menoGiorni = n => { const d = new Date(D.giorno + "T12:00"); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -135,7 +140,7 @@ const A = {
   async pronto() { await api("ordine/pronto", { ordine: S.ord }); S.ord = null; }, spostaTavolo() { S.sposta = S.ord; S.ord = null; S.view = "sala"; },
   annulla() { const o = ord(); dlg(`<h2>Annullare l'ordine?</h2><p>${esc(nome(o))}, ${eur(o.totale)} €. I reparti ricevono un foglio di annullo.</p><div class="g g2"><button data-a="chiudi">No, torna all'ordine</button><button class="del" data-a="annullaSi">Annulla l'ordine</button></div>`); },
   async annullaSi() { chiudi(); await api("ordine/annulla", { ordine: S.ord }); S.ord = null; },
-  async periodo(v) { S.a = v === "1" ? menoGiorni(1) : D.giorno; S.da = v === "m" ? D.giorno.slice(0, 8) + "01" : v === "7" ? menoGiorni(6) : S.a; await carica(); },
+  async periodo(v) { S.a = v === "1" ? menoGiorni(1) : D.giorno; S.da = v === "t" ? "2000-01-01" : v === "y" ? D.giorno.slice(0, 5) + "01-01" : v === "m" ? D.giorno.slice(0, 8) + "01" : v === "7" ? menoGiorni(6) : S.a; await carica(); },
   piatto(v) { const p = D.piatti.find(p => p.id === +v); dlg(`<h2>${p ? "Modifica piatto" : "Nuovo piatto"}</h2><form data-f="piatto"><input type="hidden" name="id" value="${p?.id ?? ""}"><label>Nome<input name="nome" required maxlength="40" value="${esc(p?.nome)}"></label><label>Prezzo in euro<input name="prezzo" required inputmode="decimal" value="${p ? eur(p.prezzo) : ""}"></label><label>Categoria<select name="categoria">${opz(D.categorie, p?.categoria_id)}</select></label><label>Stampa in<select name="reparto"><option value="">Come la categoria</option>${opz(D.reparti, p?.reparto_id)}</select></label>${btn2("Salva piatto")}</form>${p ? `<br><button class="del" data-a="togliPiatto" data-v="${p.id}">Togli dal menu</button>` : ""}`); },
   async togliPiatto(v) { await api("piatto/togli", { id: +v }); chiudi(); },
   variante(v) { const p = D.varianti.find(p => p.id === +v); dlg(`<h2>${p ? "Modifica variante" : "Nuova variante"}</h2><form data-f="variante"><input type="hidden" name="id" value="${p?.id ?? ""}"><label>Nome<input name="nome" required maxlength="30" value="${esc(p?.nome)}"></label><label>Prezzo in euro<input name="prezzo" required inputmode="decimal" value="${p ? eur(p.prezzo) : ""}"></label>${btn2("Salva variante")}</form>${p ? `<br><button class="del" data-a="togliVariante" data-v="${p.id}">Togli dall'elenco</button>` : ""}`); },
@@ -150,6 +155,8 @@ const A = {
   async ristampa(v) { await api("stampa/ripeti", { id: +v }); await carica(); }, async archivia(v) { await api("stampa/archivia", { id: +v }); await carica(); },
   cliente(v) { const c = S.extra.find(c => c.id === +v); dlg(`<h2>Cliente</h2><form data-f="cliente"><input type="hidden" name="id" value="${c.id}"><label>Nome<input name="nome" required maxlength="40" value="${esc(c.nome)}"></label><label>Telefono<input name="tel" maxlength="20" value="${esc(c.tel)}"></label><label>Note<input name="note" maxlength="200" value="${esc(c.note)}"></label>${btn2("Salva cliente")}</form><br><button class="del" data-a="eliminaCliente" data-v="${c.id}">Elimina i dati del cliente</button>`); },
   async eliminaCliente(v) { await api("cliente/elimina", { id: +v }); chiudi(); await carica(); },
+  togliStorico() { dlg(`<h2>Togliere le statistiche importate?</h2><p>Gli ordini di questo programma restano. Potrai importare di nuovo il backup.</p><div class="g g2"><button data-a="chiudi">Annulla</button><button class="del" data-a="togliStoricoSi">Togli i dati</button></div>`); },
+  async togliStoricoSi() { await api("storico/togli"); chiudi(); await carica(); },
   async backup() { const r = await api("backup"); toast("Backup salvato: " + r.file); }
 };
 const F = {
@@ -163,6 +170,11 @@ const F = {
 };
 const C = {
   async da(v) { if (v) { S.da = v; await carica(); } }, async a(v) { if (v) { S.a = v; await carica(); } }, async cerca(v) { S.cerca = v; await carica(); },
+  async importa(v, e) {
+    const f = e.files[0]; if (!f) return; toast("Leggo il backup...");
+    const r = await fetch("/api/importa", { method: "POST", headers: { "content-type": "application/zip" }, body: f }), j = await r.json(); if (!r.ok) throw Error(j.errore);
+    S.extra = j; toast(`Importati ${j.anni.reduce((s, y) => s + y.n, 0)} conti`);
+  },
   catrep: (v, e) => api("categoria/reparto", { id: +e.dataset.v, reparto: +v })
 };
 // Un'azione alla volta, nell'ordine dei tocchi: battendo veloce non si perde nulla.
