@@ -149,7 +149,7 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
 });
 test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
@@ -159,4 +159,20 @@ test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esis
   await si("ordine/nuovo", { tipo: "asporto", ora: "20:00", nome: "Prova due", tel: "+393330000002" });
   A.deepEqual((await importa(b)).clienti, { letti: 3, nuovi: 1 }); A.deepEqual((await importa(b)).clienti, { letti: 3, nuovi: 0 });
   A.deepEqual((await get("clienti")).map(c => [c.nome, c.tel, c.note]), [["Prova due", "+393330000002", ""], ["PROVA UNO", "3330000001", "VIA FINTA 1, PAESE"]]);
+});
+test("conto diviso: per piatti e parti uguali, protezioni e statistiche per metodo", async () => {
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 3 })).ordine; for (const n of ["Praga", "Praga", "Regina"]) await si("riga/aggiungi", { ordine: id, piatto: piatto(n), uscita: 1 });
+  const paga = (x, pagamento = "Contanti") => post("ordine/paga", { ordine: id, pagamento, resta: o(id).resta, ...x }), [cop, praga, regina] = o(id).righe.map(r => r.id); // 6,00 + 18,00 + 7,00
+  A.match((await paga({ importo: 100 })).errore, /non ancora inviati/); await si("ordine/invia", { ordine: id });
+  const una = { righe: [{ id: cop, qta: 1 }, { id: praga, qta: 1 }], importo: 1100 };
+  A.match(JSON.stringify((await si("ordine/preconto", { ordine: id, righe: una.righe })).stampe), /QUOTA EUR 11,00/); A.equal(o(id).pagato, 0);
+  A.equal((await paga(una)).http, 200); A.equal(o(id).resta, 2000); A.equal(o(id).righe[1].pagate, 1);
+  A.equal((await paga({ ...una, resta: 3100 })).http, 400, "doppio tocco"); A.equal((await paga({ righe: [{ id: praga, qta: 2 }], importo: 1800 })).http, 400, "gia' pagato"); A.equal((await paga({ importo: 2001 })).http, 400); A.equal((await paga({ importo: -5 })).http, 400);
+  A.equal((await post("riga/togli", { riga: praga })).http, 400); A.match((await post("ordine/annulla", { ordine: id })).errore, /storna/);
+  A.equal((await paga({ importo: 1500 }, "Carta")).http, 200); A.match((await post("riga/togli", { riga: regina })).errore, /sotto quanto/); A.equal(o(id).righe.length, 3, "nulla salvato a meta'");
+  await si("pagamento/storna", { id: o(id).pagamenti[1].id }); A.equal(o(id).resta, 2000);
+  await si("ordine/preconto", { ordine: id }); for (const importo of [667, 667]) A.equal((await paga({ importo }, "Carta")).http, 200);
+  A.equal((await paga({ importo: 666 }, "Carta")).finito, true); A.equal(o(id), undefined);
+  const b = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: b, piatto: piatto("Regina") }); await si("ordine/paga", { ordine: b, pagamento: "Carta", importo: 300, resta: 700 }); await si("ordine/incassa", { ordine: b, pagamento: "Contanti", atteso: 400 });
+  const x = await get(`statistiche?da=${st.giorno}&a=${st.giorno}`); A.equal(x.totale.tot, 3800); A.equal(x.totale.n, 2); A.deepEqual(x.pagamenti.map(p => [p.k, p.n, p.tot]), [["Carta", 2, 2300], ["Contanti", 2, 1500]]);
 });

@@ -35,6 +35,11 @@ CREATE TABLE sito_piatti(chiave TEXT PRIMARY KEY, nome TEXT NOT NULL, categoria 
 CREATE TABLE sito_richieste(id TEXT PRIMARY KEY, giorno TEXT NOT NULL, ora TEXT NOT NULL, stato TEXT NOT NULL, dati TEXT NOT NULL, ordine_id INTEGER REFERENCES ordini(id), invio TEXT NOT NULL DEFAULT '');
 CREATE TABLE sito_log(id INTEGER PRIMARY KEY, quando TEXT NOT NULL, testo TEXT NOT NULL);
 PRAGMA user_version=3;`;
+// v4: conto diviso. Un ordine ha righe qui solo se e' stato pagato in piu' volte.
+const SCHEMA4 = `
+CREATE TABLE pagamenti(id INTEGER PRIMARY KEY, ordine_id INTEGER NOT NULL REFERENCES ordini(id), importo INTEGER NOT NULL, metodo TEXT NOT NULL, righe TEXT NOT NULL DEFAULT '[]', creato TEXT NOT NULL);
+CREATE INDEX pagamenti_ordine ON pagamenti(ordine_id);
+PRAGMA user_version=4;`;
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -50,6 +55,7 @@ function apri(dir) {
   if (v() === 0) tx(db, () => { db.exec(SCHEMA); require("./seed")(db); });
   if (v() === 1) tx(db, () => db.exec(SCHEMA2));
   if (v() === 2) tx(db, () => db.exec(SCHEMA3));
+  if (v() === 3) tx(db, () => db.exec(SCHEMA4));
   return db;
 }
 function tx(db, f) {

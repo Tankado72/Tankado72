@@ -94,3 +94,5 @@ main>button{align-self:flex-start}
 .voci{padding-left:18px;margin:6px 0}.voci li{margin:6px 0}
 .alto{max-height:52vh;overflow:auto}
 a.btn{display:flex;align-items:center;justify-content:center;text-align:center;text-decoration:none;padding:8px 14px;border-radius:8px}
+.divl{max-height:38vh}.divl>div{display:flex;gap:6px;margin-bottom:6px}.divl>div>button:first-child{flex:1;display:flex;gap:12px;align-items:center;text-align:left}.divl span{flex:1}.divl span:last-child{flex:none}.divl small{display:block;color:var(--mut)}.divl .scelta>button:first-child{background:var(--libero)}.divl>div>button:last-child{min-width:52px}
+.divn{display:flex;align-items:center;justify-content:center;font-size:28px}

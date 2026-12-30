@@ -24,11 +24,16 @@ function crea(dir, opz = {}) {
   const righe = o => qq("SELECT * FROM righe WHERE ordine_id=? AND annullata=0 ORDER BY uscita,pos", o).map(r => ({ ...r, varianti: JSON.parse(r.varianti) }));
   const totRiga = r => r.qta * (r.prezzo + r.varianti.reduce((s, v) => s + v.p, 0));
   const totale = rs => rs.reduce((s, r) => s + totRiga(r), 0);
+  const pagamenti = o => qq("SELECT * FROM pagamenti WHERE ordine_id=? ORDER BY id", o).map(p => ({ ...p, righe: JSON.parse(p.righe) }));
+  const pagato = o => q1("SELECT COALESCE(SUM(importo),0) s FROM pagamenti WHERE ordine_id=?", o).s;
+  const pagate = (ps, riga) => ps.reduce((s, p) => s + (p.righe.find(r => r.id === riga)?.qta || 0), 0); // pezzi di una riga gia' pagati
   const daInviare = rs => rs.filter(r => r.reparto_id && !r.inviata);
   const SEL = `SELECT o.*,t.numero tavolo,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
   const ordine = id => q1(`${SEL} WHERE o.id=? AND o.${APERTI}`, id) ?? no("Ordine non trovato o già chiuso");
   const riga = id => { const r = q1("SELECT * FROM righe WHERE id=? AND annullata=0", id) ?? no("Riga non trovata"); r.varianti = JSON.parse(r.varianti); r.o = ordine(r.ordine_id); return r; };
   const modificabile = id => { const r = riga(id); if (!r.reparto_id) no("Prima scegli un piatto"); if (r.inviata) no("Riga già inviata: toglila e reinseriscila"); return r; };
+  // Dopo un pagamento parziale il conto non puo' scendere sotto quanto gia' incassato.
+  const coperto = o => { if (totale(righe(o)) < pagato(o)) no("Il conto scenderebbe sotto quanto già pagato: prima storna un pagamento"); };
   const salvaVar = r => run("UPDATE righe SET varianti=? WHERE id=?", JSON.stringify(r.varianti), r.id);
   const nuovaPos = o => q1("SELECT COALESCE(MAX(pos),0)+1 p FROM righe WHERE ordine_id=?", o).p;
   const copia = (r, qta, pos) => Number(run("INSERT INTO righe(ordine_id,piatto_id,nome,categoria,reparto_id,prezzo,qta,uscita,varianti,pos) VALUES(?,?,?,?,?,?,?,?,?,?)", r.ordine_id, r.piatto_id, r.nome, r.categoria, r.reparto_id, r.prezzo, qta, r.uscita, JSON.stringify(r.varianti), pos).lastInsertRowid);
@@ -87,6 +92,22 @@ function crea(dir, opz = {}) {
     return Number(run("INSERT INTO ordini(giorno,numero,tipo,tavolo_id,coperti,cliente_id,ora,creato,note) VALUES(?,?,?,?,?,?,?,?,?)", g, n, tipo, tavolo ?? null, coperti, asp ? cliente(nome, tel) : null, asp ? orario(ora) : null, adesso(), note).lastInsertRowid);
   }
   const sito = collegaSito({ db, q1, qq, run, tx, no, orario, creaOrdine, giornata, adesso, ogni: opz.sitoMs });
+  // La parte da pagare: alcuni piatti, oppure un importo.
+  function parte(o, scelte, importo) {
+    const rs = righe(o.id), ps = pagamenti(o.id), resta = totale(rs) - pagato(o.id);
+    if (!Array.isArray(scelte)) return { importo: intero(importo, 1, resta, "Importo"), righe: [], resta };
+    const l = scelte.map(({ id, qta }) => { const r = rs.find(r => r.id === id) ?? no("Riga non trovata"); return { r, qta: intero(qta, 1, r.qta - pagate(ps, id), "Numero di pezzi") }; });
+    if (new Set(scelte.map(x => x.id)).size !== l.length) no("Riga ripetuta");
+    const t = l.reduce((s, x) => s + totRiga(x.r) / x.r.qta * x.qta, 0);
+    if (!t) no("Scegli almeno un piatto"); if (t > resta) no(`Questi piatti superano quanto resta da pagare (${eur(resta)}): usa le parti uguali`);
+    return { importo: t, righe: l.map(x => ({ id: x.r.id, qta: x.qta })), dettaglio: l, resta };
+  }
+  function chiudiOrdine(id, t, metodo) {
+    const m = new Set(pagamenti(id).map(p => p.metodo)); if (metodo) m.add(metodo);
+    run("UPDATE ordini SET stato='chiuso',pagamento=?,totale=?,chiuso=? WHERE id=?", m.size === 1 ? [...m][0] : "Misto", t, adesso(), id);
+  }
+  // Prima di incassare i piatti devono essere partiti; al banco partono da soli.
+  function inviaPrima(o) { if (!daInviare(righe(o.id)).length) return []; if (o.tipo !== "banco") no("Ci sono piatti non ancora inviati ai reparti"); return invia(o); }
   const libero = t => { if (q1(`SELECT 1 FROM ordini WHERE tavolo_id=? AND ${APERTI}`, t)) no("Il tavolo è occupato"); return q1("SELECT id FROM tavoli WHERE id=?", t)?.id ?? no("Tavolo non trovato"); };
   const esiste = (tab, id, cosa) => q1(`SELECT id FROM ${tab} WHERE id=?`, id)?.id ?? no(cosa + " non trovato");
 
@@ -120,8 +141,8 @@ function crea(dir, opz = {}) {
     "riga/qta"({ riga: id, delta }) {
       const r = riga(id); if (delta !== 1 && delta !== -1) no("Quantità non valida");
       if (!r.reparto_id) {
-        const n = intero(r.qta + delta, 1, 99, "Numero di coperti");
-        run("UPDATE righe SET qta=? WHERE id=?", n, id); run("UPDATE ordini SET coperti=? WHERE id=?", n, r.ordine_id); return { riga: id };
+        const n = intero(r.qta + delta, 1, 99, "Numero di coperti"); if (n < pagate(pagamenti(r.ordine_id), id)) no("Coperti già pagati: prima storna il pagamento");
+        run("UPDATE righe SET qta=? WHERE id=?", n, id); run("UPDATE ordini SET coperti=? WHERE id=?", n, r.ordine_id); coperto(r.ordine_id); return { riga: id };
       }
       if (r.inviata) { if (delta < 0) no("Riga già inviata: usa Togli"); return { riga: copia(r, 1, nuovaPos(r.ordine_id)) }; }
       run("UPDATE righe SET qta=? WHERE id=?", intero(r.qta + delta, 1, 99, "Quantità"), id); return { riga: id };
@@ -133,26 +154,42 @@ function crea(dir, opz = {}) {
       return { riga: copia(r, 1, (r.pos + dopo) / 2) };
     },
     "riga/togli"({ riga: id }) {
-      const r = riga(id);
-      if (!r.inviata || !r.reparto_id) { run("DELETE FROM righe WHERE id=?", id); return {}; }
-      run("UPDATE righe SET annullata=1 WHERE id=?", id); return { stampe: comande(r.o, [r], true) };
+      const r = riga(id); if (pagate(pagamenti(r.ordine_id), id)) no("Riga già pagata: prima storna il pagamento");
+      if (!r.inviata || !r.reparto_id) { run("DELETE FROM righe WHERE id=?", id); coperto(r.ordine_id); return {}; }
+      run("UPDATE righe SET annullata=1 WHERE id=?", id); coperto(r.ordine_id); return { stampe: comande(r.o, [r], true) };
     },
     "ordine/invia"({ ordine: id }) { const s = invia(ordine(id)); return s.length ? { stampe: s } : no("Niente da inviare"); },
-    "ordine/preconto"({ ordine: id }) {
+    "ordine/preconto"({ ordine: id, righe: scelte, importo }) {
       const o = ordine(id), rs = righe(id), i = imp(); if (!rs.length) no("L'ordine è vuoto");
-      const c = [[i.intestazione, 2], [`${nomeOrdine(o)}   Numero: ${o.numero}`], [dataIt()], ["----- NON FISCALE -----"], ...rs.flatMap(r => [[colonne(`${r.qta} ${r.nome}`, eur(r.qta * r.prezzo))], ...r.varianti.map(v => [v.p ? colonne("   " + v.t, eur(r.qta * v.p)) : "   " + v.t])]), SEP, [`TOTALE EUR ${eur(totale(rs))}`, 2]];
+      const gia = pagato(id);
+      if (scelte || importo) {
+        const p = parte(o, scelte, importo), d = p.dettaglio || [];
+        return { stampe: [accoda(+i.reparto_conto, "Parte del conto " + nomeOrdine(o).toLowerCase(), [[i.intestazione, 2], [`${nomeOrdine(o)}   Numero: ${o.numero}`], [dataIt()], ["----- NON FISCALE -----"], ["CONTO DIVISO", 1], ...d.flatMap(({ r, qta }) => [[colonne(`${qta} ${r.nome}`, eur(qta * r.prezzo))], ...r.varianti.map(v => [v.p ? colonne("   " + v.t, eur(qta * v.p)) : "   " + v.t])]), SEP, [colonne("Totale dell'ordine", eur(totale(rs)))], [`QUOTA EUR ${eur(p.importo)}`, 2]])] };
+      }
+      const c = [[i.intestazione, 2], [`${nomeOrdine(o)}   Numero: ${o.numero}`], [dataIt()], ["----- NON FISCALE -----"], ...rs.flatMap(r => [[colonne(`${r.qta} ${r.nome}`, eur(r.qta * r.prezzo))], ...r.varianti.map(v => [v.p ? colonne("   " + v.t, eur(r.qta * v.p)) : "   " + v.t])]), SEP, [`TOTALE EUR ${eur(totale(rs))}`, 2], ...(gia ? [[colonne("Già pagato", eur(gia)), 1], [colonne("RESTA DA PAGARE", eur(totale(rs) - gia)), 1]] : [])];
       if (o.tipo === "sala") run("UPDATE ordini SET stato='conto' WHERE id=?", id);
       return { stampe: [accoda(+i.reparto_conto, "Preconto " + nomeOrdine(o).toLowerCase(), c)] };
     },
     "ordine/incassa"({ ordine: id, pagamento, atteso }) {
       if (!["Contanti", "Carta"].includes(pagamento)) no("Pagamento non valido");
       const o = ordine(id), rs = righe(id), t = totale(rs); if (!rs.length) no("L'ordine è vuoto");
-      if (atteso !== t) no("Il totale è cambiato: ricontrolla");
-      let s = []; if (daInviare(rs).length) { if (o.tipo !== "banco") no("Ci sono piatti non ancora inviati ai reparti"); s = invia(o); }
-      run("UPDATE ordini SET stato='chiuso',pagamento=?,totale=?,chiuso=? WHERE id=?", pagamento, t, adesso(), id);
-      return { stampe: s, chiuso: t };
+      const gia = pagato(id), resta = t - gia; if (atteso !== resta) no("Il totale è cambiato: ricontrolla");
+      const s = inviaPrima(o);
+      if (gia && resta) run("INSERT INTO pagamenti(ordine_id,importo,metodo,creato) VALUES(?,?,?,?)", id, resta, pagamento, adesso());
+      chiudiOrdine(id, t, gia ? null : pagamento); return { stampe: s, chiuso: t };
     },
+    // Una parte del conto. "resta" e' il residuo che l'operatore vedeva: un doppio tocco non incassa due quote.
+    "ordine/paga"({ ordine: id, pagamento, righe: scelte, importo, resta }) {
+      if (!["Contanti", "Carta"].includes(pagamento)) no("Pagamento non valido");
+      const o = ordine(id), p = parte(o, scelte, importo); if (resta !== p.resta || importo !== p.importo) no("Il conto è cambiato: ricontrolla");
+      const s = inviaPrima(o);
+      run("INSERT INTO pagamenti(ordine_id,importo,metodo,righe,creato) VALUES(?,?,?,?,?)", id, p.importo, pagamento, JSON.stringify(p.righe), adesso());
+      const finito = p.importo === p.resta; if (finito) chiudiOrdine(id, totale(righe(id)));
+      return { stampe: s, finito };
+    },
+    "pagamento/storna"({ id }) { const p = q1("SELECT * FROM pagamenti WHERE id=?", id) ?? no("Pagamento non trovato"); ordine(p.ordine_id); run("DELETE FROM pagamenti WHERE id=?", id); return {}; },
     "ordine/annulla"({ ordine: id }) {
+      if (pagato(id)) no("Una parte del conto è già pagata: prima storna i pagamenti da Dividi");
       const o = ordine(id), rs = righe(id).filter(r => r.reparto_id && r.inviata);
       run("UPDATE ordini SET stato='annullato',totale=?,chiuso=? WHERE id=?", totale(righe(id)), adesso(), id);
       sito.annullato(id); return { stampe: comande(o, rs, true) };
@@ -192,7 +229,7 @@ function crea(dir, opz = {}) {
   const stato = () => ({
     giorno: giornata(), impostazioni: imp(), cartella: dir, reparti: qq("SELECT * FROM reparti ORDER BY id"), categorie: qq("SELECT * FROM categorie ORDER BY ordine,id"),
     piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq("SELECT * FROM tavoli ORDER BY numero"),
-    ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id); return { ...o, righe: rs.map(r => ({ ...r, tot: totRiga(r) })), totale: totale(rs), daInviare: daInviare(rs).length }; }), problemi: problemi(), sito: sito.stato()
+    ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id), ps = pagamenti(o.id), gia = pagato(o.id); return { ...o, righe: rs.map(r => ({ ...r, tot: totRiga(r), pagate: pagate(ps, r.id) })), totale: totale(rs), pagamenti: ps, pagato: gia, resta: totale(rs) - gia, daInviare: daInviare(rs).length }; }), problemi: problemi(), sito: sito.stato()
   });
   // Fino all'ultimo giorno importato valgono i conti di QuickConto, dal giorno dopo gli ordini di questo programma: mai entrambi.
   const storicoFino = () => q1("SELECT MAX(giorno) g FROM storico_conti").g || "";
@@ -227,11 +264,14 @@ function crea(dir, opz = {}) {
     for (const r of qq(`SELECT r.piatto,r.nome,r.categoria,SUM(r.qta) n,SUM(r.tot) tot FROM storico_righe r JOIN storico_conti o ON o.id=r.conto_id WHERE ${WS} GROUP BY 1,2,3 ORDER BY n DESC`, da, a)) {
       const p = r.piatto && menu.get(chiave(r.nome)); piu(r.piatto ? piatti : varianti, p ? p.nome : r.nome, p ? p.cat : r.categoria, Math.round(r.n * 10) / 10, r.tot);
     }
+    // I conti divisi contano per quanto pagato con ogni metodo.
+    const incassi = unisci(qq(`SELECT pagamento k,${T} FROM ordini o WHERE ${W} AND NOT EXISTS(SELECT 1 FROM pagamenti p WHERE p.ordine_id=o.id) GROUP BY 1`, fino, da, a),
+      qq(`SELECT p.metodo k,COUNT(DISTINCT o.id) n,SUM(p.importo) tot,0 cop FROM pagamenti p JOIN ordini o ON o.id=p.ordine_id WHERE ${W} GROUP BY 1`, fino, da, a), qq(`SELECT '' k,${T} FROM storico_conti WHERE ${WS} GROUP BY 1`, da, a));
     const ord = m => [...m.values()].sort((x, y) => y.n - x.n || y.tot - x.tot), canali = g("o.tipo"), tutto = unisci(canali.map(c => ({ ...c, k: "" })))[0] || { n: 0, tot: 0, cop: 0 };
     return {
       fino, totale: { ...tutto, sala: canali.find(c => c.k === "sala")?.tot || 0 }, sconti: q1(`SELECT COALESCE(SUM(sconto),0) s FROM storico_conti WHERE ${WS}`, da, a).s,
       annullati: q1("SELECT COUNT(*) n FROM ordini WHERE stato='annullato' AND giorno>? AND giorno BETWEEN ? AND ?", fino, da, a),
-      canali, pagamenti: g("o.pagamento", "''"), perMese: lungo, anni: da.slice(0, 4) === a.slice(0, 4) ? [] : g("substr(o.giorno,1,4)"), giorni: g(lungo ? "substr(o.giorno,1,7)" : "o.giorno"),
+      canali, pagamenti: incassi, perMese: lungo, anni: da.slice(0, 4) === a.slice(0, 4) ? [] : g("substr(o.giorno,1,4)"), giorni: g(lungo ? "substr(o.giorno,1,7)" : "o.giorno"),
       ore: g("substr(COALESCE(o.ora,substr(o.creato,12,5)),1,2)", "COALESCE(substr(o.ora,1,2),'')"), piatti: ord(piatti), varianti: ord(varianti)
     };
   }

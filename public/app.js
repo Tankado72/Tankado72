@@ -124,11 +124,11 @@ function vOrdine() {
   <section class="tk"><div class="bar" style="margin:0;flex-wrap:nowrap"><button data-a="indietro">Indietro</button><h2 style="margin:0">${esc(nome(o))}</h2></div>
   ${o.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(o.note)}</p>` : ""}
   ${o.tipo === "sala" ? `<div class="g g6">${[1, 2, 3, 4, 5, 6].map(u => `<button data-a="usc" data-v="${u}" class="${S.usc === u ? "on" : ""}" aria-label="Uscita ${u}">${u}ª</button>`).join("")}</div>` : ""}
-  <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
+  <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}${r.pagate ? ` (${r.pagate === r.qta ? "pagato" : r.pagate + " pagati"})` : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
   <div class="g"><button data-a="qta" data-v="-1" ${dis(l)}>− 1</button><button data-a="qta" data-v="1" ${dis(l)}>+ 1</button><button data-a="separa" ${dis(mod && l.qta > 1)}>Separa 1</button><button class="del" data-a="togli" ${dis(l)}>Togli</button></div>
-  <div class="tot">Totale<span>${eur(o.totale)} €</span></div>
+  <div class="tot">Totale<span>${eur(o.totale)} €</span></div>${o.pagato ? `<p class="notac"><b>Già pagati ${eur(o.pagato)} €, restano ${eur(o.resta)} €</b></p>` : ""}
   <div class="g g3 big"><button class="pri" data-a="invia" ${dis(o.daInviare)}>Invia comanda</button><button data-a="preconto" ${dis(o.righe.length)}>Preconto</button><button data-a="incassa" ${dis(o.righe.length)}>Incassa</button></div>
-  <div class="g g2">${o.tipo === "sala" ? `<button data-a="spostaTavolo">Sposta tavolo</button>` : o.tipo === "asporto" ? `<button data-a="pronto" ${dis(o.righe.some(r => r.inviata) && !o.daInviare)}>Ordine pronto</button>` : "<span></span>"}<button class="del" data-a="annulla">Annulla ordine</button></div></section></div>`;
+  <div class="g g3">${o.tipo === "sala" ? `<button data-a="spostaTavolo">Sposta tavolo</button>` : o.tipo === "asporto" ? `<button data-a="pronto" ${dis(o.righe.some(r => r.inviata) && !o.daInviare)}>Ordine pronto</button>` : "<span></span>"}<button data-a="dividi" ${dis(o.righe.length)}>Dividi conto</button><button class="del" data-a="annulla">Annulla ordine</button></div></section></div>`;
 }
 async function carica() {
   const v = S.view;
@@ -158,8 +158,20 @@ const A = {
   qta: v => conSel(r => api("riga/qta", { riga: r, delta: +v })), separa: () => conSel(r => api("riga/separa", { riga: r })),
   togli: () => conSel(async r => { await api("riga/togli", { riga: r }); S.sel = null; }),
   async invia() { await api("ordine/invia", { ordine: S.ord }); S.sel = null; }, preconto: () => api("ordine/preconto", { ordine: S.ord }),
-  incassa() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); dlg(`<h2>Incassa ${eur(o.totale)} €</h2><p>Ricorda lo scontrino sulla cassa Olivetti: il gestionale non lo emette.</p><div class="g g2 big"><button class="pri" data-a="pagato" data-v="Contanti">Contanti</button><button class="pri" data-a="pagato" data-v="Carta">Carta</button></div><br><button data-a="chiudi">Annulla</button>`); },
-  async pagato(v) { const t = ord().totale; chiudi(); await api("ordine/incassa", { ordine: S.ord, pagamento: v, atteso: t }); S.ord = null; toast("Incassato " + eur(t) + " €"); },
+  incassa() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); dlg(`<h2>Incassa ${eur(o.resta)} €</h2>${o.pagato ? `<p>Totale ${eur(o.totale)} €, già pagati ${eur(o.pagato)} €.</p>` : ""}<p>Ricorda lo scontrino sulla cassa Olivetti: il gestionale non lo emette.</p><div class="g g2 big"><button class="pri" data-a="pagato" data-v="Contanti">Contanti</button><button class="pri" data-a="pagato" data-v="Carta">Carta</button></div><br><button data-a="chiudi">Annulla</button>`); },
+  async pagato(v) { const t = ord().resta; chiudi(); await api("ordine/incassa", { ordine: S.ord, pagamento: v, atteso: t }); S.ord = null; toast("Incassato " + eur(t) + " €"); },
+  dividi() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); S.div = { modo: "piatti", n: Math.max(2, o.coperti - o.pagamenti.length), sel: {} }; dDividi(); },
+  divModo(v) { S.div.modo = v; dDividi(); },
+  divN(v) { S.div.n = Math.min(99, Math.max(1, S.div.n + +v)); dDividi(); },
+  divPiu(v) { const r = ord().righe.find(r => r.id === +v), q = S.div.sel[v] || 0; if (q < r.qta - r.pagate) S.div.sel[v] = q + 1; dDividi(); },
+  divMeno(v) { if (S.div.sel[v] > 1) S.div.sel[v]--; else delete S.div.sel[v]; dDividi(); },
+  async divStampa() { const p = parteScelta(), r = await api("ordine/preconto", { ordine: S.ord, ...(p.righe ? { righe: p.righe } : { importo: p.importo }) }); if (r.stampe[0].configurata) toast("Foglio della parte inviato alla stampante"); },
+  async divPaga(v) {
+    const [m, resta, importo] = v.split("|"), p = parteScelta(), r = await api("ordine/paga", { ordine: S.ord, pagamento: m, ...p, importo: +importo, resta: +resta });
+    if (r.finito) { chiudi(); S.ord = null; return toast("Conto diviso saldato"); }
+    S.div.sel = {}; S.div.n = Math.max(1, S.div.n - 1); dDividi();
+  },
+  async storna(v) { await api("pagamento/storna", { id: +v }); if (S.div.modo === "uguali") S.div.n++; dDividi(); },
   async pronto() { await api("ordine/pronto", { ordine: S.ord }); S.ord = null; }, spostaTavolo() { S.sposta = S.ord; S.ord = null; S.view = "sala"; },
   annulla() { const o = ord(); dlg(`<h2>Annullare l'ordine?</h2><p>${esc(nome(o))}, ${eur(o.totale)} €. I reparti ricevono un foglio di annullo.</p><div class="g g2"><button data-a="chiudi">No, torna all'ordine</button><button class="del" data-a="annullaSi">Annulla l'ordine</button></div>`); },
   async annullaSi() { chiudi(); await api("ordine/annulla", { ordine: S.ord }); S.ord = null; },
@@ -199,6 +211,25 @@ const A = {
   async scollegaSitoSi() { await api("sito/scollega"); chiudi(); await carica(); },
   async backup() { const r = await api("backup"); toast("Backup salvato: " + r.file); }
 };
+// Finestra "Dividi conto": una parte alla volta, finche' non resta nulla da pagare.
+function parteScelta() {
+  const o = ord(), d = S.div;
+  if (d.modo === "uguali") return { importo: Math.round(o.resta / d.n) };
+  const righe = Object.entries(d.sel).map(([id, qta]) => ({ id: +id, qta }));
+  return { righe, importo: righe.reduce((s, x) => { const r = o.righe.find(r => r.id === x.id); return s + r.tot / r.qta * x.qta; }, 0) };
+}
+function dDividi() {
+  const o = ord(), d = S.div, p = parteScelta(), su = $("#dlg .alto")?.scrollTop || 0, dis = p.importo > 0 ? "" : "disabled", v = m => `${m}|${o.resta}|${p.importo}`;
+  dlg(`<h2>Dividi ${esc(nome(o))}: restano ${eur(o.resta)} €${o.pagato ? ` di ${eur(o.totale)} €` : ""}</h2>
+    <div class="g g2"><button data-a="divModo" data-v="piatti" class="${d.modo === "piatti" ? "on" : ""}">Per piatti</button><button data-a="divModo" data-v="uguali" class="${d.modo === "uguali" ? "on" : ""}">Parti uguali</button></div>
+    ${d.modo === "piatti" ? `<p class="mut">Tocca i piatti che paga questa persona, un tocco per pezzo.</p><div class="alto divl">${o.righe.filter(r => r.qta > r.pagate).map(r => { const q = d.sel[r.id] || 0; return `<div class="${q ? "scelta" : ""}"><button data-a="divPiu" data-v="${r.id}"><b>${q} di ${r.qta - r.pagate}</b><span>${esc(r.nome)}${r.varianti.length ? `<small>${esc(r.varianti.map(x => x.t).join(", "))}</small>` : ""}</span><span>${eur(r.tot / r.qta)}</span></button><button data-a="divMeno" data-v="${r.id}" aria-label="Togli un pezzo di ${esc(r.nome)}" ${q ? "" : "disabled"}>−</button></div>`; }).join("")}</div>`
+      : `<p class="mut">Quante persone devono ancora pagare?</p><div class="g g3 big"><button data-a="divN" data-v="-1" aria-label="Una persona in meno">−</button><b class="divn">${d.n}</b><button data-a="divN" data-v="1" aria-label="Una persona in più">+</button></div>`}
+    <div class="tot">Questa parte<span>${eur(p.importo)} €</span></div>
+    <div class="g g3 big"><button data-a="divStampa" ${dis}>Stampa parte</button><button class="pri" data-a="divPaga" data-v="${v("Contanti")}" ${dis}>Contanti</button><button class="pri" data-a="divPaga" data-v="${v("Carta")}" ${dis}>Carta</button></div>
+    ${o.pagamenti.length ? `<h3>Già pagati</h3>${o.pagamenti.map(x => `<div class="bar">${eur(x.importo)} € ${esc(x.metodo)}, ore ${x.creato.slice(11, 16)}<button class="del push" data-a="storna" data-v="${x.id}">Storna</button></div>`).join("")}` : ""}
+    <p class="mut">Lo scontrino di ogni parte va fatto sulla cassa Olivetti.</p><button data-a="chiudi">Chiudi</button>`);
+  const l = $("#dlg .alto"); if (l) l.scrollTop = su;
+}
 const F = {
   async asporto(x) { const r = await api("ordine/nuovo", { tipo: "asporto", ...x }); chiudi(); apriOrdine(r.ordine); },
   async nota(x) { await api("riga/nota", { riga: S.sel, testo: x.testo }); chiudi(); },
