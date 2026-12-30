@@ -72,3 +72,7 @@ test("confermato dal telefono in admin entra da solo; per domani aspetta; dati f
   await si("sito/rifiuta", { id: f.id }); A.equal(sito.ordini[3].stato, "annullata");
   sito.ordini[0].stato = "annullata"; await si("sito/aggiorna"); A.deepEqual(st.sito.annullati, [st.ordini[0].id]);
 });
+test("Giropizza: sul sito il prezzo comprende il coperto, qui no", async () => {
+  sito.menu.push(m("pizza", "Le nostre proposte", "Giropizza", 2500)); await collega(); const g = () => st.piatti.filter(p => /giropizza/i.test(p.nome)); A.deepEqual(g().map(p => p.prezzo), [2300]);
+  sito.menu.at(-1).prezzo = 2700; await si("sito/aggiorna"); A.deepEqual(g().map(p => p.prezzo), [2500]);
+});

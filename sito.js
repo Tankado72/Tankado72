@@ -61,7 +61,10 @@ module.exports = function sito({ db, q1, qq, run, tx, no, orario, creaOrdine, gi
     }
     return [...m.values()];
   }
-  const attivi = () => qq("SELECT p.*,c.nome categoria FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.attivo=1 ORDER BY p.id");
+  // Sul sito il prezzo dei menu fissi comprende il coperto, qui no.
+  const incluso = categoria => categoria === "MENU" ? +leggi("coperto") || 0 : 0;
+  const prezzoQui = (m, id) => Math.max(0, m.prezzo - incluso(q1("SELECT c.nome n FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.id=?", id)?.n));
+  const attivi = () => qq("SELECT p.*,c.nome categoria FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.attivo=1 ORDER BY p.id").map(p => ({ ...p, prezzo: p.prezzo + incluso(p.categoria) }));
   const collegato = () => leggi("sito_collegato") === "1";
   const registra = (m, piatto, ruota) => run("INSERT INTO sito_piatti(chiave,nome,categoria,sezione,prezzo,online,piatto_id,ruota) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(chiave) DO UPDATE SET prezzo=excluded.prezzo,online=excluded.online,sezione=excluded.sezione,piatto_id=excluded.piatto_id,ruota=excluded.ruota", m.chiave, m.nome, m.categoria, m.sezione, m.prezzo, +m.online, piatto, +ruota);
   function crea(m) {
@@ -83,12 +86,12 @@ module.exports = function sito({ db, q1, qq, run, tx, no, orario, creaOrdine, gi
         const { base, ruota } = spezza(m.nome), daRuota = ruota && rigaRuota(m);
         if (daRuota) { registra(m, daRuota, true); continue; }
         const uguale = attivi().find(p => norma(p.nome) === norma(base) && !q1("SELECT 1 FROM sito_piatti WHERE piatto_id=? AND ruota=0", p.id));
-        const id = uguale?.id ?? crea(m); if (uguale) run("UPDATE piatti SET prezzo=? WHERE id=?", m.prezzo, id);
+        const id = uguale?.id ?? crea(m); if (uguale) run("UPDATE piatti SET prezzo=? WHERE id=?", prezzoQui(m, id), id);
         registra(m, id, false); fatto(`${nome(id)}: ${uguale ? "collegato" : "aggiunto"}, ${eur(m.prezzo)}`); continue;
       }
       if (r.prezzo === m.prezzo && r.online === +m.online) continue;
       if (r.piatto_id && !r.ruota) {
-        if (r.prezzo !== m.prezzo && run("UPDATE piatti SET prezzo=? WHERE id=?", m.prezzo, r.piatto_id).changes) fatto(`${nome(r.piatto_id)}: prezzo da ${eur(r.prezzo)} a ${eur(m.prezzo)}`);
+        if (r.prezzo !== m.prezzo && run("UPDATE piatti SET prezzo=? WHERE id=?", prezzoQui(m, r.piatto_id), r.piatto_id).changes) fatto(`${nome(r.piatto_id)}: prezzo da ${eur(r.prezzo)} a ${eur(m.prezzo)}`);
         if (r.online && !m.online) spegni(r);
         if (!r.online && m.online && run("UPDATE piatti SET attivo=1 WHERE id=? AND attivo=0", r.piatto_id).changes) fatto(`${nome(r.piatto_id)}: rimesso nel menu`);
       }
@@ -183,7 +186,7 @@ module.exports = function sito({ db, q1, qq, run, tx, no, orario, creaOrdine, gi
       if (!menu) no(errore || "Non ho ancora letto il menu del sito: riprova tra poco");
       const noti = new Map(qq("SELECT * FROM sito_piatti").map(r => [r.chiave, r])), pp = attivi(), usati = new Set([...noti.values()].filter(r => !r.ruota).map(r => r.piatto_id));
       const ab = abbina(menu.filter(m => !noti.has(m.chiave)), pp.filter(p => !usati.has(p.id)));
-      return menu.filter(m => !spezza(m.nome).ruota || noti.get(m.chiave)?.ruota === 0).map(m => { const r = noti.get(m.chiave), id = r ? r.piatto_id : ab.get(m.chiave), p = id && q1("SELECT nome,prezzo FROM piatti WHERE id=?", id); return { ...m, scelta: id ? String(id) : r ? "no" : "nuovo", piatto: p?.nome || "", prima: p ? p.prezzo : null }; }).filter(m => m.online || m.piatto);
+      return menu.filter(m => !spezza(m.nome).ruota || noti.get(m.chiave)?.ruota === 0).map(m => { const r = noti.get(m.chiave), id = r ? r.piatto_id : ab.get(m.chiave), p = id && q1("SELECT p.nome,p.prezzo,c.nome cat FROM piatti p JOIN categorie c ON c.id=p.categoria_id WHERE p.id=?", id); return { ...m, scelta: id ? String(id) : r ? "no" : "nuovo", piatto: p?.nome || "", prima: p ? p.prezzo + incluso(p.cat) : null }; }).filter(m => m.online || m.piatto);
     },
     configura: ({ url, chiave }) => inFila(async () => {
       url = pulito(url, 200); chiave = pulito(chiave, 100) || leggi("sito_chiave");
@@ -206,7 +209,7 @@ module.exports = function sito({ db, q1, qq, run, tx, no, orario, creaOrdine, gi
           if (id !== null) {
             if (!q1("SELECT 1 FROM piatti WHERE id=?", id)) no("Piatto non trovato");
             if (presi.has(id)) no(`"${nome(id)}" è scelto due volte: per "${presi.get(id)}" e per "${m.nome}"`); presi.set(id, m.nome);
-            run("UPDATE piatti SET prezzo=? WHERE id=?", m.prezzo, id); if (!m.online) run("UPDATE piatti SET attivo=0 WHERE id=?", id);
+            run("UPDATE piatti SET prezzo=? WHERE id=?", prezzoQui(m, id), id); if (!m.online) run("UPDATE piatti SET attivo=0 WHERE id=?", id);
           } else if (m.online) id = crea(m); else continue;
           registra(m, id, false);
         }

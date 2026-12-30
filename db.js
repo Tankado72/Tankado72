@@ -40,6 +40,24 @@ const SCHEMA4 = `
 CREATE TABLE pagamenti(id INTEGER PRIMARY KEY, ordine_id INTEGER NOT NULL REFERENCES ordini(id), importo INTEGER NOT NULL, metodo TEXT NOT NULL, righe TEXT NOT NULL DEFAULT '[]', creato TEXT NOT NULL);
 CREATE INDEX pagamenti_ordine ON pagamenti(ordine_id);
 PRAGMA user_version=4;`;
+// v5: sconti sul conto e categoria dei menu a prezzo fisso
+const SCHEMA5 = `
+ALTER TABLE ordini ADD COLUMN sconti TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE ordini ADD COLUMN sconto INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version=5;`;
+// Il numero nel nome e' quanto paga il cliente: il prezzo e' piu' basso perche' il coperto si aggiunge all'ordine.
+const MENU_FISSI = [["MENÙ 50", 4800], ["MENÙ 45", 4300], ["MENÙ 40", 3800], ["MENÙ 35", 3300], ["MENÙ 30", 2800]];
+function menuFissi(db) {
+  const rep = n => db.prepare("SELECT id FROM reparti ORDER BY nome=? DESC,id LIMIT 1").get(n).id, pizzeria = rep("Pizzeria");
+  db.prepare("INSERT OR IGNORE INTO categorie(nome,colore,reparto_id,ordine) VALUES('MENU','#2f7d7a',?,99)").run(rep("Cucina"));
+  const cat = db.prepare("SELECT id FROM categorie WHERE nome='MENU'").get().id;
+  const c = db.prepare("SELECT nome FROM piatti WHERE categoria_id=? AND attivo=1").all(cat).map(p => p.nome);
+  for (const [n, p] of MENU_FISSI) if (!c.includes(n)) db.prepare("INSERT INTO piatti(nome,prezzo,categoria_id) VALUES(?,?,?)").run(n, p, cat);
+  // La Giropizza che c'e' gia' si sposta, cosi' resta abbinata al sito e non ce ne sono due.
+  const g = db.prepare("SELECT id FROM piatti WHERE nome='Giropizza' COLLATE NOCASE ORDER BY attivo DESC,id LIMIT 1").get();
+  if (g) db.prepare("UPDATE piatti SET nome='GIROPIZZA',prezzo=2300,categoria_id=?,reparto_id=COALESCE(reparto_id,?),attivo=1 WHERE id=?").run(cat, pizzeria, g.id);
+  else db.prepare("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES('GIROPIZZA',2300,?,?)").run(cat, pizzeria);
+}
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -56,6 +74,7 @@ function apri(dir) {
   if (v() === 1) tx(db, () => db.exec(SCHEMA2));
   if (v() === 2) tx(db, () => db.exec(SCHEMA3));
   if (v() === 3) tx(db, () => db.exec(SCHEMA4));
+  if (v() === 4) tx(db, () => { db.exec(SCHEMA5); menuFissi(db); });
   return db;
 }
 function tx(db, f) {

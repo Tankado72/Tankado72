@@ -65,7 +65,7 @@ test("cambiare un prezzo non tocca gli ordini gia' presi; separa e note", async 
 });
 test("i dati restano dopo il riavvio e il backup si apre", async () => {
   const id = (await si("ordine/nuovo", { tipo: "asporto", ora: "21:00", nome: "Prova", tel: "1" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina") });
-  const f = backup(app.db, dir); app.chiudi(); await avvia(); A.equal(o(id).totale, 700); A.equal(st.piatti.length, 81);
+  const f = backup(app.db, dir); app.chiudi(); await avvia(); A.equal(o(id).totale, 700); A.equal(st.piatti.length, 86);
   const { DatabaseSync } = require("node:sqlite"), b = new DatabaseSync(f); A.equal(b.prepare("SELECT COUNT(*) n FROM righe").get().n, 1); b.close();
 });
 test("eliminare un cliente non cancella gli incassi", async () => {
@@ -149,7 +149,7 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
 });
 test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
@@ -175,4 +175,37 @@ test("conto diviso: per piatti e parti uguali, protezioni e statistiche per meto
   A.equal((await paga({ importo: 666 }, "Carta")).finito, true); A.equal(o(id), undefined);
   const b = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: b, piatto: piatto("Regina") }); await si("ordine/paga", { ordine: b, pagamento: "Carta", importo: 300, resta: 700 }); await si("ordine/incassa", { ordine: b, pagamento: "Contanti", atteso: 400 });
   const x = await get(`statistiche?da=${st.giorno}&a=${st.giorno}`); A.equal(x.totale.tot, 3800); A.equal(x.totale.n, 2); A.deepEqual(x.pagamenti.map(p => [p.k, p.n, p.tot]), [["Carta", 2, 2300], ["Contanti", 2, 1500]]);
+});
+test("categoria MENU: prezzi senza coperto e una sola Giropizza", async () => {
+  const cat = st.categorie.find(c => c.nome === "MENU").id; A.deepEqual(st.piatti.filter(p => p.categoria_id === cat).map(p => [p.nome, p.prezzo]).sort(), [["GIROPIZZA", 2300], ["MENÙ 30", 2800], ["MENÙ 35", 3300], ["MENÙ 40", 3800], ["MENÙ 45", 4300], ["MENÙ 50", 4800]]);
+  A.equal(st.piatti.filter(p => /giropizza/i.test(p.nome)).length, 1);
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 1 })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("MENÙ 40"), uscita: 1 }); A.equal(o(id).totale, 4000);
+});
+test("sconti: sul conto intero, nel preconto, divisi, nelle statistiche, bloccati dopo un pagamento", async () => {
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 2 })).ordine; for (const n of ["Praga", "Regina"]) await si("riga/aggiungi", { ordine: id, piatto: piatto(n), uscita: 1 }); // 4 + 9 + 7 = 20
+  await si("ordine/invia", { ordine: id }); const S = sconti => post("ordine/sconti", { ordine: id, sconti }), dieci = { tipo: "%", valore: 1000, nome: "Promo" };
+  for (const x of [{ tipo: "%", valore: 10001 }, { tipo: "€", valore: -1 }, { tipo: "x", valore: 1 }]) A.equal((await S([x])).http, 400);
+  await S([{ tipo: "€", valore: 9999, nome: "" }]); A.equal(o(id).totale, 0); await S([dieci, { tipo: "€", valore: 100, nome: "" }]); A.equal(o(id).totale, 1700);
+  A.match(JSON.stringify((await si("ordine/preconto", { ordine: id })).stampe), /Subtotale .*20,00.*Promo 10%.*-2,00.*Sconto .*-1,00.*TOTALE EUR 17,00/);
+  const [c, p, r] = o(id).righe.map(r => r.id), paga = (righe, importo) => post("ordine/paga", { ordine: id, pagamento: "Carta", righe, importo, resta: o(id).resta });
+  A.equal((await paga([{ id: c, qta: 1 }, { id: p, qta: 1 }], 935)).http, 200); A.match((await S([])).errore, /già pagata/);
+  A.equal((await paga([{ id: c, qta: 1 }, { id: r, qta: 1 }], 765)).finito, true);
+  const x = await get(`statistiche?da=${st.giorno}&a=${st.giorno}`); A.equal(x.totale.tot, 1700); A.equal(x.sconti, 300);
+});
+test("modifica riga, piatto libero e reinvio della comanda", async () => {
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 2 })).ordine; const r = (await si("riga/aggiungi", { ordine: id, piatto: piatto("Praga"), uscita: 1 })).riga;
+  await si("riga/libera", { ordine: id, nome: "Fuori menu", prezzo: 1500, categoria: st.categorie.find(c => c.nome === "Brace").id, uscita: 1 }); A.equal((await post("ordine/reinvia", { ordine: id })).http, 400);
+  A.deepEqual((await si("ordine/invia", { ordine: id })).stampe.map(s => s.reparto).sort(), ["Brace", "Pizzeria"]);
+  let s = (await si("riga/modifica", { riga: r, qta: 3, prezzo: 800 })).stampe; A.match(JSON.stringify(s), /AGGIUNTA.*"2 PRAGA"/); A.equal(o(id).totale, 400 + 2400 + 1500); A.equal(st.piatti.find(p => p.nome === "Praga").prezzo, 900);
+  s = (await si("riga/modifica", { riga: r, qta: 1, prezzo: 800 })).stampe; A.match(JSON.stringify(s), /ANNULLO.*"2 PRAGA"/); A.equal((await si("riga/modifica", { riga: r, qta: 1, prezzo: 700 })).stampe.length, 0);
+  s = (await si("ordine/reinvia", { ordine: id, reparto: reparto("Pizzeria") })).stampe; A.equal(s.length, 1); A.match(JSON.stringify(s), /RISTAMPA.*"1 PRAGA"/); A.equal((await si("ordine/reinvia", { ordine: id })).stampe.length, 2);
+  await si("riga/modifica", { riga: o(id).righe[0].id, qta: 4, prezzo: 200 }); A.equal(o(id).coperti, 4);
+});
+test("chiusura del giorno: tutto o niente, riepilogo e conti rivedibili", async () => {
+  const nuovo = async (t, inv = true) => { const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[t].id, coperti: 1 })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina"), uscita: 1 }); if (inv) await si("ordine/invia", { ordine: id }); return id; };
+  const a = await nuovo(0), b = await nuovo(1), c = await nuovo(2, false), attesi = { [a]: 900, [b]: 900, [c]: 900 };
+  A.match((await post("giornata/chiudi", { scelte: { [a]: "Carta", [b]: "Contanti" }, attesi })).errore, /Scegli/); A.match((await post("giornata/chiudi", { scelte: { [a]: "Carta", [b]: "Contanti", [c]: "Carta" }, attesi })).errore, /non ancora inviati/);
+  st = await get("stato"); A.equal(st.ordini.length, 3, "nessuna chiusura a meta'");
+  const x = await si("giornata/chiudi", { scelte: { [a]: "Carta", [b]: "Contanti", [c]: "annulla" }, attesi }); A.equal(st.ordini.length, 0); A.deepEqual(x.riepilogo.metodi, { Contanti: 900, Carta: 900 }); A.equal(x.riepilogo.annullati.n, 1); A.match(JSON.stringify(x.stampe.at(-1).contenuto), /TOTALE EUR 18,00/);
+  const g = await get("giornata?giorno=" + st.giorno); A.deepEqual(g.chiusi.map(o => o.stato), ["chiuso", "chiuso", "annullato"]); A.equal(g.chiusi[0].righe.length, 2); await si("giornata/chiudi", {});
 });

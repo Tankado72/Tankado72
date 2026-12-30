@@ -20,6 +20,15 @@ A ogni avvio si crea una copia in "backup" (restano le ultime 60). Copiale anche
 Per ripristinare: chiudi il programma, elimina gestionale.db-wal e gestionale.db-shm se ci sono,
 sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
 
+CASSA, MODIFICHE, CHIUSURA
+"Cassa" nell'ordine: sconti in percentuale o in euro, coperto compreso. Restano sul tavolo anche se chiudi la finestra.
+Si mettono prima di dividere il conto: dopo il primo pagamento sono bloccati.
+"Modifica" cambia quantita' e prezzo di una riga solo in quell'ordine. "+ Piatto libero" e' in fondo ai piatti.
+"Reinvia comanda" ristampa i piatti gia' inviati, con scritto RISTAMPA.
+Pagina "Giornata": tutti i conti di un giorno, anche quelli di QuickConto, e "Chiusura del giorno".
+MENU: il numero nel nome e' quanto paga il cliente, il prezzo e' senza coperto. Se cambi il coperto
+nelle Impostazioni, aggiorna a mano anche i prezzi di questa categoria.
+
 DIVIDERE IL CONTO
 Nell'ordine tocca "Dividi conto". Per piatti: scegli cosa paga ogni persona. Parti uguali: scegli quante persone.
 Si puo' passare da un modo all'altro, stampare il foglio di ogni parte e stornare un pagamento sbagliato

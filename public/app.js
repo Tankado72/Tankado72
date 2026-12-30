@@ -38,7 +38,7 @@ const btn2 = t => `<div class="g g2"><button type="button" data-a="chiudi">Annul
 function disegna() {
   const pos = [".rows", ".dishes", ".vars", ".cats", "main"].map(q => [q, $(q)?.scrollTop || 0, $(q)?.scrollLeft || 0]);
   if (S.ord && !ord()) S.ord = null;
-  $("#nav").innerHTML = [["sala", "Sala"], ["asporto", "Asporto"], ["banco", "Banco"], ["stat", "Statistiche"], ["piatti", "Piatti"], ["clienti", "Clienti"], ["stampe", "Stampanti"], ["imp", "Impostazioni"]].map(([k, t]) => `<button data-a="vai" data-v="${k}" class="${S.view === k ? "on" : ""}">${t}</button>`).join("") + `<span>Giornata ${dataIt(D.giorno)}</span>`;
+  $("#nav").innerHTML = [["sala", "Sala"], ["asporto", "Asporto"], ["banco", "Banco"], ["giornata", "Giornata"], ["stat", "Statistiche"], ["piatti", "Piatti"], ["clienti", "Clienti"], ["stampe", "Stampanti"], ["imp", "Impostazioni"]].map(([k, t]) => `<button data-a="vai" data-v="${k}" class="${S.view === k ? "on" : ""}">${t}</button>`).join("") + `<span>${dataIt(D.giorno)}</span>`;
   $("#app").innerHTML = S.ord ? vOrdine() : VISTE[S.view]();
   avviso(); pos.forEach(([q, t, l]) => { const e = $(q); if (e) { e.scrollTop = t; e.scrollLeft = l; } });
 }
@@ -78,6 +78,13 @@ const VISTE = {
     <div class="slots">${[...sl].sort().map(t => { const os = as.filter(o => o.ora === t), p = os.reduce((s, o) => s + pizze(o), 0); return `<div class="slot"><div class="h">${t}${p ? `<small>${p} pz</small>` : ""}<button data-a="nuovoAsporto" data-v="${t}" aria-label="Nuovo ordine alle ${t}">+</button></div>${os.map(o => `<button class="o ${colore(o)}" data-a="apri" data-v="${o.id}"><b>${esc(o.cliente)}</b><br>n. ${o.numero}, ${eur(o.totale)} €${D.sito.annullati.includes(o.id) ? `<br><span class="err">Annullato sul sito</span>` : ""}${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}</button>`).join("")}</div>`; }).join("")}</div>`;
   },
   banco() { const os = D.ordini.filter(o => o.tipo === "banco"); return `<div class="bar"><button class="pri" data-a="nuovoBanco">Nuova vendita</button></div><p class="mut">${os.length ? "Vendite in sospeso" : "Nessuna vendita in sospeso."}</p><div class="slots">${os.map(o => `<button class="${colore(o)}" data-a="apri" data-v="${o.id}">Vendita n. ${o.numero}<br>${eur(o.totale)} €</button>`).join("")}</div>`; },
+  giornata() {
+    const x = S.extra; if (!x?.riepilogo) return ""; const r = x.riepilogo, oggi = r.giorno === D.giorno, T = { sala: "Sala", asporto: "Asporto", banco: "Banco" }, ap = oggi ? D.ordini.length : r.aperti;
+    return `<div class="bar"><label>Giorno <input type="date" data-c="giorno" value="${r.giorno}" max="${D.giorno}"></label>${oggi ? "" : `<button data-a="oggi">Torna a oggi</button>`}<button data-a="stampaGiornata">Stampa riepilogo</button>${oggi ? `<button class="pri push" data-a="chiusura">Chiusura del giorno</button>` : ""}</div>
+    <div class="tiles"><div>Incasso<b>${eurM(r.tot)} €</b></div><div>Contanti<b>${eurM(r.metodi.Contanti)} €</b></div><div>Carta<b>${eurM(r.metodi.Carta)} €</b></div><div>Conti chiusi<b>${r.n}</b></div><div>Ancora aperti<b>${ap}</b></div><div>Sconti già tolti<b>${eurM(r.sconti)} €</b></div><div>Annullati<b>${r.annullati.n}</b></div></div>
+    ${x.chiusi.length ? tab([["N.", 1], ["Ora", 0], ["Ordine", 0], ["Pagamento", 0], ["Totale €", 1], ["", 1]], x.chiusi.map(o => [o.numero, (o.chiuso || "").slice(11, 16), esc(nome(o)), o.stato === "annullato" ? `<span class="err">Annullato</span>` : esc(o.pagamento), eur(o.totale), `<button data-a="vediConto" data-v="c${o.id}">Vedi</button>`])) : x.storici.length ? "" : `<p class="mut">Nessun conto chiuso in questa giornata.</p>`}
+    ${x.storici.length ? `<h2>Conti di QuickConto: ${x.storici.length}, ${eurM(x.storici.reduce((s, o) => s + o.totale, 0))} €</h2>${tab([["Ora", 0], ["Ordine", 0], ["Coperti", 1], ["Totale €", 1], ["", 1]], x.storici.map(o => [o.ora || "-", T[o.tipo], o.coperti || "-", eur(o.totale), `<button data-a="vediConto" data-v="s${o.id}">Vedi</button>`]))}` : ""}`;
+  },
   stat() {
     const x = S.extra, N = { sala: "Sala", asporto: "Asporto", banco: "Banco" }; if (!x?.totale) return "";
     const t = x.totale, T = [["", 0], ["Conti", 1], ["Incasso €", 1], ["Media €", 1]], r = (xs, f) => xs.map(y => [f(y.k), y.n, eurM(y.tot), eurM(y.tot / y.n)]);
@@ -113,26 +120,39 @@ function vSito(x) {
     ${x.attivo ? `<div class="bar"><button class="${x.collegato ? "" : "pri"}" data-a="piattiSito">Abbina i piatti</button><button data-a="aggiornaSito">Aggiorna adesso</button><button class="del" data-a="scollegaSito">Scollega</button></div>` : ""}
     ${x.log.length ? `<details><summary>Ultime modifiche arrivate dal sito</summary>${tab([["Quando", 0], ["Cosa", 0]], x.log.map(l => [dataIt(l.quando.slice(0, 10)) + " " + l.quando.slice(11, 16), esc(l.testo)]))}</details>` : ""}`;
 }
+const perc = v => (v / 100).toFixed(2).replace(/\.?0+$/, "").replace(".", ",") + "%";
+const testoSconto = s => esc(s.nome) + (s.tipo === "%" ? " " + perc(s.valore) : "");
+// Finestra "Cassa": sconti e promozioni sul conto intero.
+function dCassa() {
+  const o = ord(), bl = o.pagato ? "disabled" : "";
+  dlg(`<h2>Cassa, ${esc(nome(o))}</h2><div class="sconto">Totale pieno<span>${eur(o.lordo)} €</span></div>
+    ${o.sconti.map((s, i) => `<div class="bar">${testoSconto(s)}: −${eur(s.importo)} €<button class="del push" data-a="togliSconto" data-v="${i}" ${bl}>Togli</button></div>`).join("")}
+    <div class="tot">Totale<span>${eur(o.totale)} €</span></div>${o.pagato ? `<p class="notac">Una parte è già pagata: per cambiare gli sconti storna prima i pagamenti da Dividi conto.</p>` : ""}
+    <form data-f="sconto"><div class="f3"><label>Sconto<input name="valore" inputmode="decimal" required autocomplete="off" ${bl}></label><label>In<select name="tipo" ${bl}><option value="%">percentuale</option><option value="€">euro</option></select></label><label>Descrizione (facoltativa)<input name="nome" maxlength="30" placeholder="es. Promo lunedì" autocomplete="off" ${bl}></label></div><button class="pri" ${bl}>Applica sconto</button></form><br>
+    <div class="g g3 big"><button data-a="cassaPreconto">Invia preconto</button><button data-a="incassa">Incassa</button><button data-a="chiudi">Chiudi e continua</button></div>`);
+}
+const scontiPuri = () => ord().sconti.map(({ tipo, valore, nome }) => ({ tipo, valore, nome }));
 function vOrdine() {
   const o = ord(), l = riga(), mod = l && l.reparto_id && !l.inviata, us = [...new Set(o.righe.map(r => r.uscita))], ev = D.varianti.filter(v => v.evidenza), dis = c => c ? "" : "disabled";
   return `<div class="ord ${S.mv === "menu" ? "menu" : "conto-v"}">
   <div class="mtab"><button data-a="mv" data-v="menu" class="${S.mv === "menu" ? "on" : ""}">Menu</button><button data-a="mv" data-v="conto" class="${S.mv !== "menu" ? "on" : ""}">Comanda ${eur(o.totale)} €</button></div>
   <div class="cats">${D.categorie.map(c => `<button data-a="cat" data-v="${c.id}" class="${S.cat === c.id ? "on" : ""}">${esc(c.nome)}</button>`).join("")}</div>
-  <div class="mid"><div class="dishes">${D.piatti.filter(p => p.categoria_id === S.cat).map(p => `<button data-a="piattoIn" data-v="${p.id}" style="--c:${esc(D.categorie.find(c => c.id === S.cat).colore)}">${esc(p.nome)}<small>${eur(p.prezzo)}</small></button>`).join("")}</div>
+  <div class="mid"><div class="dishes">${D.piatti.filter(p => p.categoria_id === S.cat).map(p => `<button data-a="piattoIn" data-v="${p.id}" style="--c:${esc(D.categorie.find(c => c.id === S.cat).colore)}">${esc(p.nome)}<small>${eur(p.prezzo)}</small></button>`).join("")}<button class="lib" data-a="libero">+ Piatto libero</button></div>
   <div class="vars"><div class="bar"><button data-a="con" class="${S.senza ? "" : "on"}">+ Con</button><button data-a="senza" class="${S.senza ? "on" : ""}">− Senza</button>${ev.map(v => `<button data-a="var" data-v="${v.id}" ${dis(mod && l.categoria === "Pizze")}>${esc(v.nome)} +${eur(v.prezzo)}</button>`).join("")}<button data-a="nota" ${dis(mod)}>Nota</button><span class="mut">${l ? "su: " + esc(l.nome) : "Tocca una riga per modificarla"}</span></div>
   <div class="vg">${D.varianti.filter(v => !v.evidenza).map(v => `<button data-a="var" data-v="${v.id}">${esc(v.nome)}</button>`).join("")}</div></div></div>
   <section class="tk"><div class="bar" style="margin:0;flex-wrap:nowrap"><button data-a="indietro">Indietro</button><h2 style="margin:0">${esc(nome(o))}</h2></div>
   ${o.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(o.note)}</p>` : ""}
   ${o.tipo === "sala" ? `<div class="g g6">${[1, 2, 3, 4, 5, 6].map(u => `<button data-a="usc" data-v="${u}" class="${S.usc === u ? "on" : ""}" aria-label="Uscita ${u}">${u}ª</button>`).join("")}</div>` : ""}
   <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}${r.pagate ? ` (${r.pagate === r.qta ? "pagato" : r.pagate + " pagati"})` : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
-  <div class="g"><button data-a="qta" data-v="-1" ${dis(l)}>− 1</button><button data-a="qta" data-v="1" ${dis(l)}>+ 1</button><button data-a="separa" ${dis(mod && l.qta > 1)}>Separa 1</button><button class="del" data-a="togli" ${dis(l)}>Togli</button></div>
-  <div class="tot">Totale<span>${eur(o.totale)} €</span></div>${o.pagato ? `<p class="notac"><b>Già pagati ${eur(o.pagato)} €, restano ${eur(o.resta)} €</b></p>` : ""}
-  <div class="g g3 big"><button class="pri" data-a="invia" ${dis(o.daInviare)}>Invia comanda</button><button data-a="preconto" ${dis(o.righe.length)}>Preconto</button><button data-a="incassa" ${dis(o.righe.length)}>Incassa</button></div>
-  <div class="g g3">${o.tipo === "sala" ? `<button data-a="spostaTavolo">Sposta tavolo</button>` : o.tipo === "asporto" ? `<button data-a="pronto" ${dis(o.righe.some(r => r.inviata) && !o.daInviare)}>Ordine pronto</button>` : "<span></span>"}<button data-a="dividi" ${dis(o.righe.length)}>Dividi conto</button><button class="del" data-a="annulla">Annulla ordine</button></div></section></div>`;
+  <div class="g g5"><button data-a="qta" data-v="-1" ${dis(l)}>− 1</button><button data-a="qta" data-v="1" ${dis(l)}>+ 1</button><button data-a="modifica" ${dis(l)}>Modifica</button><button data-a="separa" ${dis(mod && l.qta > 1)}>Separa 1</button><button class="del" data-a="togli" ${dis(l)}>Togli</button></div>
+  ${o.sconti.map(s => `<div class="sconto">${testoSconto(s)}<span>−${eur(s.importo)} €</span></div>`).join("")}<div class="tot">Totale<span>${eur(o.totale)} €</span></div>${o.pagato ? `<p class="notac"><b>Già pagati ${eur(o.pagato)} €, restano ${eur(o.resta)} €</b></p>` : ""}
+  <div class="g g3 big"><button class="pri" data-a="invia" ${dis(o.daInviare)}>Invia comanda</button><button data-a="cassa" ${dis(o.righe.length)}>Cassa</button><button data-a="incassa" ${dis(o.righe.length)}>Incassa</button></div>
+  <div class="g g3"><button data-a="preconto" ${dis(o.righe.length)}>Preconto</button><button data-a="reinvia" ${dis(o.righe.some(r => r.inviata && r.reparto_id))}>Reinvia comanda</button>${o.tipo === "sala" ? `<button data-a="spostaTavolo">Sposta tavolo</button>` : o.tipo === "asporto" ? `<button data-a="pronto" ${dis(o.righe.some(r => r.inviata) && !o.daInviare)}>Ordine pronto</button>` : ""}<button data-a="dividi" ${dis(o.righe.length)}>Dividi conto</button><button class="del" data-a="annulla">${o.tipo === "sala" ? "Annulla tavolo" : "Annulla ordine"}</button></div></section></div>`;
 }
 async function carica() {
   const v = S.view;
   if (v === "stat") { S.da ??= D.giorno; S.a ??= D.giorno; S.extra = await leggi(`statistiche?da=${S.da}&a=${S.a}`); }
+  else if (v === "giornata") S.extra = await leggi("giornata?giorno=" + (S.gg || D.giorno));
   else if (v === "clienti") S.extra = await leggi("clienti?cerca=" + encodeURIComponent(S.cerca));
   else if (v === "imp") S.extra = { ...await leggi("storico"), sito: await leggi("sito") };
   else if (v === "stampe") S.extra = await leggi("stampe");
@@ -140,7 +160,7 @@ async function carica() {
 const menoGiorni = n => { const d = new Date(D.giorno + "T12:00"); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const conSel = f => { if (!riga()) { toast("Prima scegli un piatto"); return; } return f(S.sel); };
 const A = {
-  async vai(v) { D = await leggi("stato"); Object.assign(S, { view: v, ord: null, sposta: null, layout: false, extra: null }); await carica(); },
+  async vai(v) { D = await leggi("stato"); Object.assign(S, { view: v, ord: null, gg: null, sposta: null, layout: false, extra: null }); await carica(); },
   cambiaSala(v) { S.sala = v; }, cat(v) { S.cat = +v; }, usc(v) { S.usc = +v; }, con() { S.senza = false; }, senza() { S.senza = true; }, mv(v) { S.mv = v; }, sel(v) { S.sel = +v; }, indietro() { S.ord = null; }, chiudi, nonSpostare() { S.sposta = null; }, layout() { S.layout = !S.layout; }, apri(v) { apriOrdine(+v); },
   async tavolo(v) {
     if (S.layout) return;
@@ -158,8 +178,29 @@ const A = {
   qta: v => conSel(r => api("riga/qta", { riga: r, delta: +v })), separa: () => conSel(r => api("riga/separa", { riga: r })),
   togli: () => conSel(async r => { await api("riga/togli", { riga: r }); S.sel = null; }),
   async invia() { await api("ordine/invia", { ordine: S.ord }); S.sel = null; }, preconto: () => api("ordine/preconto", { ordine: S.ord }),
-  incassa() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); dlg(`<h2>Incassa ${eur(o.resta)} €</h2>${o.pagato ? `<p>Totale ${eur(o.totale)} €, già pagati ${eur(o.pagato)} €.</p>` : ""}<p>Ricorda lo scontrino sulla cassa Olivetti: il gestionale non lo emette.</p><div class="g g2 big"><button class="pri" data-a="pagato" data-v="Contanti">Contanti</button><button class="pri" data-a="pagato" data-v="Carta">Carta</button></div><br><button data-a="chiudi">Annulla</button>`); },
+  incassa() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) { return toast("Ci sono piatti non ancora inviati ai reparti"); } dlg(`<h2>Incassa ${eur(o.resta)} €</h2>${o.pagato ? `<p>Totale ${eur(o.totale)} €, già pagati ${eur(o.pagato)} €.</p>` : ""}<p>Ricorda lo scontrino sulla cassa Olivetti: il gestionale non lo emette.</p><div class="g g2 big"><button class="pri" data-a="pagato" data-v="Contanti">Contanti</button><button class="pri" data-a="pagato" data-v="Carta">Carta</button></div><br><button data-a="chiudi">Annulla</button>`); },
   async pagato(v) { const t = ord().resta; chiudi(); await api("ordine/incassa", { ordine: S.ord, pagamento: v, atteso: t }); S.ord = null; toast("Incassato " + eur(t) + " €"); },
+  cassa: () => dCassa(),
+  async togliSconto(v) { const l = scontiPuri(); l.splice(+v, 1); await api("ordine/sconti", { ordine: S.ord, sconti: l }); dCassa(); },
+  async cassaPreconto() { chiudi(); await api("ordine/preconto", { ordine: S.ord }); },
+  reinvia() { const o = ord(), rr = [...new Set(o.righe.filter(r => r.inviata && r.reparto_id).map(r => r.reparto_id))]; dlg(`<h2>Reinvia la comanda</h2><p>Esce un foglio con scritto RISTAMPA, solo con i piatti già inviati.</p><div class="g g3 big">${rr.map(r => `<button data-a="reinviaSi" data-v="${r}">${esc(rep(r))}</button>`).join("")}${rr.length > 1 ? `<button class="pri" data-a="reinviaSi" data-v="0">Tutti</button>` : ""}</div><br><button data-a="chiudi">Annulla</button>`); },
+  async reinviaSi(v) { chiudi(); await api("ordine/reinvia", { ordine: S.ord, reparto: +v || null }); },
+  modifica: () => conSel(() => { const r = riga(); dlg(`<h2>Modifica ${esc(r.nome)}</h2><form data-f="modifica"><label>Quantità<input name="qta" type="number" min="1" max="99" required value="${r.qta}"></label><label>Prezzo di un pezzo${r.varianti.some(v => v.p) ? ", varianti escluse" : ""}<input name="prezzo" inputmode="decimal" required value="${eur(r.prezzo)}"></label><p class="mut">Vale solo per questo ordine: il menu non cambia.${r.inviata && r.reparto_id ? " Se cambi la quantità, il reparto riceve un foglio con la differenza." : ""}</p>${btn2("Salva")}</form>`); }),
+  libero() { dlg(`<h2>Piatto libero</h2><form data-f="libero"><label>Nome<input name="nome" required maxlength="40" autofocus autocomplete="off"></label><label>Prezzo in euro<input name="prezzo" inputmode="decimal" required autocomplete="off"></label><label>Categoria<select name="categoria">${opz(D.categorie, S.cat)}</select></label><p class="mut">Si stampa nel reparto della categoria. Non entra nel menu.</p>${btn2("Aggiungi all'ordine")}</form>`); },
+  async oggi() { S.gg = null; await carica(); },
+  async stampaGiornata() { await api("giornata/stampa", { giorno: S.extra.riepilogo.giorno }); },
+  vediConto(v) {
+    const st = v[0] === "s", o = S.extra[st ? "storici" : "chiusi"].find(o => o.id === +v.slice(1));
+    dlg(`<h2>${st ? "Conto di QuickConto" : esc(nome(o)) + ", n. " + o.numero}${o.stato === "annullato" ? " (annullato)" : ""}</h2><p class="mut">${st ? o.ora || "" : `Aperto alle ${o.creato.slice(11, 16)}, chiuso alle ${o.chiuso.slice(11, 16)}`}${o.coperti ? `, ${o.coperti} coperti` : ""}</p>
+    <div class="alto">${tab([["Pezzi", 1], ["Voce", 0], ["€", 1]], o.righe.map(r => st ? [r.piatto ? r.qta : "", esc(r.nome), r.piatto ? eur(r.tot) : ""] : [r.qta, esc(r.nome) + r.varianti.map(x => "<br><small>" + esc(x.t) + "</small>").join(""), eur(r.tot)]))}</div>
+    ${st ? (o.sconto ? `<div class="sconto">Sconto<span>−${eur(o.sconto)} €</span></div>` : "") : o.sconti.map(s => `<div class="sconto">${testoSconto(s)}<span>−${eur(s.importo)} €</span></div>`).join("")}<div class="tot">Totale<span>${eur(o.totale)} €</span></div>
+    ${st || o.stato === "annullato" ? "" : `<p>${o.pagamenti.length ? "Diviso: " + o.pagamenti.map(p => `${eur(p.importo)} € ${esc(p.metodo)}`).join(", ") : esc(o.pagamento)}</p>`}<button data-a="chiudi">Chiudi</button>`);
+  },
+  async chiusura() {
+    D = await leggi("stato"); const os = D.ordini;
+    dlg(`<h2>Chiusura del ${dataIt(D.giorno)}</h2>${os.length ? `<p class="notac"><b>Attenzione: ${os.length === 1 ? "1 ordine è ancora aperto" : os.length + " ordini sono ancora aperti"}.</b> Scegli per ognuno come chiuderlo. Dopo non si può tornare indietro.</p>` : `<p>Tutti gli ordini sono chiusi. Confermando si stampa il riepilogo del giorno.</p>`}
+    <form data-f="chiusura"><div class="alto">${os.length ? `<table><tr><th>Ordine</th><th class="n">Da pagare €</th><th>Come si chiude</th></tr>${os.map(o => `<tr><td>${esc(nome(o))}${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}${o.daInviare && o.tipo !== "banco" ? `<br><span class="err">piatti non inviati</span>` : ""}</td><td class="n">${eur(o.resta)}<input type="hidden" name="a${o.id}" value="${o.resta}"></td><td><select name="s${o.id}" required aria-label="Chiusura di ${esc(nome(o))}"><option value="">Scegli...</option><option value="Contanti">Pagato in contanti</option><option value="Carta">Pagato con carta</option><option value="annulla">Annulla, non pagato</option></select></td></tr>`).join("")}</table>` : ""}</div><p class="mut">La chiusura fiscale si fa a parte, sulla cassa Olivetti.</p>${btn2("Chiudi la giornata")}</form>`);
+  },
   dividi() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); S.div = { modo: "piatti", n: Math.max(2, o.coperti - o.pagamenti.length), sel: {} }; dDividi(); },
   divModo(v) { S.div.modo = v; dDividi(); },
   divN(v) { S.div.n = Math.min(99, Math.max(1, S.div.n + +v)); dDividi(); },
@@ -173,7 +214,7 @@ const A = {
   },
   async storna(v) { await api("pagamento/storna", { id: +v }); if (S.div.modo === "uguali") S.div.n++; dDividi(); },
   async pronto() { await api("ordine/pronto", { ordine: S.ord }); S.ord = null; }, spostaTavolo() { S.sposta = S.ord; S.ord = null; S.view = "sala"; },
-  annulla() { const o = ord(); dlg(`<h2>Annullare l'ordine?</h2><p>${esc(nome(o))}, ${eur(o.totale)} €. I reparti ricevono un foglio di annullo.</p><div class="g g2"><button data-a="chiudi">No, torna all'ordine</button><button class="del" data-a="annullaSi">Annulla l'ordine</button></div>`); },
+  annulla() { const o = ord(); dlg(`<h2>${o.tipo === "sala" ? "Annullare il tavolo?" : "Annullare l'ordine?"}</h2><p>${esc(nome(o))}, ${eur(o.totale)} €. I reparti ricevono un foglio di annullo.</p><div class="g g2"><button data-a="chiudi">No, torna all'ordine</button><button class="del" data-a="annullaSi">Annulla l'ordine</button></div>`); },
   async annullaSi() { chiudi(); await api("ordine/annulla", { ordine: S.ord }); S.ord = null; },
   async periodo(v) { S.a = v === "1" ? menoGiorni(1) : D.giorno; S.da = v === "t" ? "2000-01-01" : v === "y" ? D.giorno.slice(0, 5) + "01-01" : v === "m" ? D.giorno.slice(0, 8) + "01" : v === "7" ? menoGiorni(6) : S.a; await carica(); },
   piatto(v) { const p = D.piatti.find(p => p.id === +v); dlg(`<h2>${p ? "Modifica piatto" : "Nuovo piatto"}</h2><form data-f="piatto"><input type="hidden" name="id" value="${p?.id ?? ""}"><label>Nome<input name="nome" required maxlength="40" value="${esc(p?.nome)}"></label><label>Prezzo in euro<input name="prezzo" required inputmode="decimal" value="${p ? eur(p.prezzo) : ""}"></label><label>Categoria<select name="categoria">${opz(D.categorie, p?.categoria_id)}</select></label><label>Stampa in<select name="reparto"><option value="">Come la categoria</option>${opz(D.reparti, p?.reparto_id)}</select></label>${btn2("Salva piatto")}</form>${p ? `<br><button class="del" data-a="togliPiatto" data-v="${p.id}">Togli dal menu</button>` : ""}`); },
@@ -216,7 +257,9 @@ function parteScelta() {
   const o = ord(), d = S.div;
   if (d.modo === "uguali") return { importo: Math.round(o.resta / d.n) };
   const righe = Object.entries(d.sel).map(([id, qta]) => ({ id: +id, qta }));
-  return { righe, importo: righe.reduce((s, x) => { const r = o.righe.find(r => r.id === x.id); return s + r.tot / r.qta * x.qta; }, 0) };
+  const lordo = righe.reduce((s, x) => { const r = o.righe.find(r => r.id === x.id); return s + r.tot / r.qta * x.qta; }, 0);
+  const tutto = o.righe.every(r => r.qta - r.pagate === (d.sel[r.id] || 0)); // stessa regola del server: chi prende tutto salda il resto
+  return { righe, importo: !righe.length ? 0 : tutto ? o.resta : Math.round(lordo * o.totale / (o.lordo || 1)) };
 }
 function dDividi() {
   const o = ord(), d = S.div, p = parteScelta(), su = $("#dlg .alto")?.scrollTop || 0, dis = p.importo > 0 ? "" : "disabled", v = m => `${m}|${o.resta}|${p.importo}`;
@@ -224,7 +267,7 @@ function dDividi() {
     <div class="g g2"><button data-a="divModo" data-v="piatti" class="${d.modo === "piatti" ? "on" : ""}">Per piatti</button><button data-a="divModo" data-v="uguali" class="${d.modo === "uguali" ? "on" : ""}">Parti uguali</button></div>
     ${d.modo === "piatti" ? `<p class="mut">Tocca i piatti che paga questa persona, un tocco per pezzo.</p><div class="alto divl">${o.righe.filter(r => r.qta > r.pagate).map(r => { const q = d.sel[r.id] || 0; return `<div class="${q ? "scelta" : ""}"><button data-a="divPiu" data-v="${r.id}"><b>${q} di ${r.qta - r.pagate}</b><span>${esc(r.nome)}${r.varianti.length ? `<small>${esc(r.varianti.map(x => x.t).join(", "))}</small>` : ""}</span><span>${eur(r.tot / r.qta)}</span></button><button data-a="divMeno" data-v="${r.id}" aria-label="Togli un pezzo di ${esc(r.nome)}" ${q ? "" : "disabled"}>−</button></div>`; }).join("")}</div>`
       : `<p class="mut">Quante persone devono ancora pagare?</p><div class="g g3 big"><button data-a="divN" data-v="-1" aria-label="Una persona in meno">−</button><b class="divn">${d.n}</b><button data-a="divN" data-v="1" aria-label="Una persona in più">+</button></div>`}
-    <div class="tot">Questa parte<span>${eur(p.importo)} €</span></div>
+    <div class="tot">Questa parte<span>${eur(p.importo)} €</span></div>${o.sconto ? `<p class="mut">Lo sconto è già ripartito sulle parti.</p>` : ""}
     <div class="g g3 big"><button data-a="divStampa" ${dis}>Stampa parte</button><button class="pri" data-a="divPaga" data-v="${v("Contanti")}" ${dis}>Contanti</button><button class="pri" data-a="divPaga" data-v="${v("Carta")}" ${dis}>Carta</button></div>
     ${o.pagamenti.length ? `<h3>Già pagati</h3>${o.pagamenti.map(x => `<div class="bar">${eur(x.importo)} € ${esc(x.metodo)}, ore ${x.creato.slice(11, 16)}<button class="del push" data-a="storna" data-v="${x.id}">Storna</button></div>`).join("")}` : ""}
     <p class="mut">Lo scontrino di ogni parte va fatto sulla cassa Olivetti.</p><button data-a="chiudi">Chiudi</button>`);
@@ -232,6 +275,14 @@ function dDividi() {
 }
 const F = {
   async asporto(x) { const r = await api("ordine/nuovo", { tipo: "asporto", ...x }); chiudi(); apriOrdine(r.ordine); },
+  async sconto(x) { await api("ordine/sconti", { ordine: S.ord, sconti: [...scontiPuri(), { tipo: x.tipo, valore: cent(x.valore), nome: x.nome }] }); dCassa(); },
+  async modifica(x) { await api("riga/modifica", { riga: S.sel, qta: +x.qta, prezzo: cent(x.prezzo) }); if (!$("#dlg .papers")) chiudi(); },
+  async libero(x) { await api("riga/libera", { ordine: S.ord, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, uscita: S.usc }); chiudi(); },
+  async chiusura(x) {
+    const scelte = {}, attesi = {}; for (const [k, v] of Object.entries(x)) (k[0] === "s" ? scelte : attesi)[k.slice(1)] = k[0] === "s" ? v : +v;
+    const r = (await api("giornata/chiudi", { scelte, attesi })).riepilogo; await carica();
+    dlg(`<h2>Giornata chiusa</h2><div class="tot">Incasso<span>${eurM(r.tot)} €</span></div><p>Contanti ${eurM(r.metodi.Contanti)} €, carta ${eurM(r.metodi.Carta)} €. Conti ${r.n}, annullati ${r.annullati.n}, sconti ${eurM(r.sconti)} €.</p><p class="mut">Il riepilogo si ristampa quando vuoi dalla pagina Giornata.</p><button class="pri" data-a="chiudi">Ho finito</button>`);
+  },
   async nota(x) { await api("riga/nota", { riga: S.sel, testo: x.testo }); chiudi(); },
   async piatto(x) { await api("piatto/salva", { id: +x.id || null, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, reparto: +x.reparto || null }); chiudi(); },
   async variante(x) { await api("variante/salva", { id: +x.id || null, nome: x.nome, prezzo: cent(x.prezzo) }); chiudi(); },
@@ -246,6 +297,7 @@ const F = {
   async imp(x) { await api("impostazioni/salva", { ...x, coperto: cent(x.coperto), asporto_passo: +x.asporto_passo, reparto_conto: +x.reparto_conto }); toast("Impostazioni salvate"); }
 };
 const C = {
+  async giorno(v) { if (v) { S.gg = v; await carica(); } },
   async da(v) { if (v) { S.da = v; await carica(); } }, async a(v) { if (v) { S.a = v; await carica(); } }, async cerca(v) { S.cerca = v; await carica(); },
   async importa(v, e) {
     const f = e.files[0]; if (!f) return; toast("Leggo il backup...");
