@@ -58,6 +58,13 @@ function menuFissi(db) {
   if (g) db.prepare("UPDATE piatti SET nome='GIROPIZZA',prezzo=2300,categoria_id=?,reparto_id=COALESCE(reparto_id,?),attivo=1 WHERE id=?").run(cat, pizzeria, g.id);
   else db.prepare("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES('GIROPIZZA',2300,?,?)").run(cat, pizzeria);
 }
+// v6: anche il Menu' grigliata e' a prezzo fisso, 30 con il coperto. Continua a stampare in Brace.
+function menuGrigliata(db) {
+  const cat = db.prepare("SELECT id FROM categorie WHERE nome='MENU'").get().id, brace = db.prepare("SELECT id FROM reparti ORDER BY nome='Brace' DESC,id LIMIT 1").get().id;
+  const g = db.prepare("SELECT id FROM piatti WHERE nome='Menù grigliata' COLLATE NOCASE ORDER BY attivo DESC,id LIMIT 1").get();
+  if (g) db.prepare("UPDATE piatti SET prezzo=2800,reparto_id=COALESCE(reparto_id,(SELECT reparto_id FROM categorie WHERE id=categoria_id)),categoria_id=? WHERE id=?").run(cat, g.id);
+  else db.prepare("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES('Menù grigliata',2800,?,?)").run(cat, brace);
+}
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -75,6 +82,7 @@ function apri(dir) {
   if (v() === 2) tx(db, () => db.exec(SCHEMA3));
   if (v() === 3) tx(db, () => db.exec(SCHEMA4));
   if (v() === 4) tx(db, () => { db.exec(SCHEMA5); menuFissi(db); });
+  if (v() === 5) tx(db, () => { menuGrigliata(db); db.exec("PRAGMA user_version=6"); });
   return db;
 }
 function tx(db, f) {

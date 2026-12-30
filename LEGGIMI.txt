@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.6
+GESTIONALE RISTORANTE - versione base 0.6.1
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).

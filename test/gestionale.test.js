@@ -177,7 +177,8 @@ test("conto diviso: per piatti e parti uguali, protezioni e statistiche per meto
   const x = await get(`statistiche?da=${st.giorno}&a=${st.giorno}`); A.equal(x.totale.tot, 3800); A.equal(x.totale.n, 2); A.deepEqual(x.pagamenti.map(p => [p.k, p.n, p.tot]), [["Carta", 2, 2300], ["Contanti", 2, 1500]]);
 });
 test("categoria MENU: prezzi senza coperto e una sola Giropizza", async () => {
-  const cat = st.categorie.find(c => c.nome === "MENU").id; A.deepEqual(st.piatti.filter(p => p.categoria_id === cat).map(p => [p.nome, p.prezzo]).sort(), [["GIROPIZZA", 2300], ["MENÙ 30", 2800], ["MENÙ 35", 3300], ["MENÙ 40", 3800], ["MENÙ 45", 4300], ["MENÙ 50", 4800]]);
+  const cat = st.categorie.find(c => c.nome === "MENU").id; A.deepEqual(st.piatti.filter(p => p.categoria_id === cat).map(p => [p.nome, p.prezzo]).sort(), [["GIROPIZZA", 2300], ["MENÙ 30", 2800], ["MENÙ 35", 3300], ["MENÙ 40", 3800], ["MENÙ 45", 4300], ["MENÙ 50", 4800], ["Menù grigliata", 2800]]);
+  const g = st.piatti.filter(p => /grigliata/i.test(p.nome) && /men/i.test(p.nome)); A.equal(g.length, 1); A.equal(g[0].reparto_id, reparto("Brace"));
   A.equal(st.piatti.filter(p => /giropizza/i.test(p.nome)).length, 1);
   const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 1 })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("MENÙ 40"), uscita: 1 }); A.equal(o(id).totale, 4000);
 });
