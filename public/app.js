@@ -14,6 +14,7 @@ const pizze = o => o.righe.filter(r => r.categoria === "Pizze").reduce((s, r) =>
 const colore = o => o.stato === "conto" ? "conto" : o.stato === "pronto" && !o.daInviare ? "pronto" : o.righe.some(r => r.inviata) && !o.daInviare ? "inv" : "occ";
 const nome = o => o.tipo === "sala" ? "Tavolo " + o.tavolo + (o.nome ? " - " + o.nome : "") : o.tipo === "asporto" ? `Asporto ${o.ora} - ${o.cliente}` : "Banco";
 let tt;
+const dis = c => c ? "" : "disabled";
 const toast = m => { const d = $("#dlg"); // con una finestra aperta il messaggio va dentro, altrimenti resta coperto
   if (d.open) { let e = d.querySelector(".err[role]"); if (!e) { e = document.createElement("p"); e.className = "err"; e.setAttribute("role", "alert"); d.append(e); } e.textContent = m; return; }
   $("#toast").textContent = m; clearTimeout(tt); tt = setTimeout(() => $("#toast").textContent = "", 3500); };
@@ -37,6 +38,19 @@ async function stampa(azione, corpo, tipo, dopo) {
   const ss = (await api(azione, { ...corpo, anteprima: true })).anteprima; S.ant = { azione, corpo, dopo };
   dlg(`<h2>Anteprima: ${ss.length === 1 ? esc(ss[0].titolo) : ss.length + " fogli"}</h2><div class="papers ante">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${s.configurata ? "" : ` <span class="err">stampante non configurata</span>`}<pre class="vera">${s.contenuto.map(([t, g]) => g ? `<b class="${g === 2 ? "xl" : ""}">${esc(t)}</b>` : esc(t)).join("\n")}</pre></div>`).join("")}</div>
     <div class="g g2 big"><button data-a="antNo">Non stampare</button><button class="pri" data-a="antStampa" autofocus>Stampa</button></div>${azione === "ordine/invia" ? `<p class="mut">"Non stampare" torna all'ordine: i piatti restano da inviare. Se i reparti sanno già tutto: <button data-a="antSenza">Segna inviata senza stampare</button></p>` : ""}`);
+}
+// Larghezza della mappa rispetto all'altezza: serve per girare e allungare i tavoli, che sono misurati in percentuale.
+const rapporto = () => { const m = $(".map")?.getBoundingClientRect(); return m ? m.width / m.height : 1.8; };
+function dTavolo(id) {
+  const t = D.tavoli.find(t => t.id === id), sale = [...new Set(D.tavoli.map(t => t.sala))]; if (t?.uniti) return dlg(`<h2>Tavolata ${esc(t.etichetta)}</h2><p>Per cambiare numero o sala separa prima i tavoli.</p><div class="g g3 big"><button data-a="gira" data-v="${id}">Gira</button><button data-a="separa_t" data-v="${id}">Separa</button><button data-a="chiudi">Chiudi</button></div>`);
+  let n = 1; const usati = new Set(D.tavoli.flatMap(t => t.etichetta.split("+").map(Number))); while (usati.has(n)) n++;
+  dlg(`<h2>${t ? "Tavolo " + t.numero : "Nuovo tavolo"}</h2><form data-f="tavolo"><input type="hidden" name="id" value="${id ?? ""}"><label>Numero<input name="numero" type="number" min="1" max="999" required value="${t?.numero ?? n}"></label><label>Sala (scegli o scrivi un nome nuovo)<input name="sala" list="sale" required maxlength="20" autocomplete="off" value="${esc(t?.sala ?? S.sala)}"></label><datalist id="sale">${sale.map(s => `<option value="${esc(s)}">`).join("")}</datalist>${btn2(t ? "Salva" : "Crea tavolo")}</form>${t ? `<br><div class="g g2"><button data-a="gira" data-v="${id}">Gira il tavolo</button><button class="del" data-a="togliTavolo" data-v="${id}">Elimina tavolo</button></div>` : ""}`);
+}
+// Primo spazio vuoto della mappa, con la misura del tavolo piu' piccolo.
+function postoLibero(sala) {
+  const l = D.tavoli.filter(t => t.sala.toLowerCase() === sala.toLowerCase()), { w, h } = [...(l.length ? l : D.tavoli)].sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  for (let y = 2; y <= 98 - h; y += 3) for (let x = 2; x <= 98 - w; x += 2) if (l.every(t => x + w + 1 < t.x || t.x + t.w + 1 < x || y + h + 1 < t.y || t.y + t.h + 1 < y)) return { x, y, w, h };
+  return { x: 45, y: 45, w, h };
 }
 // Asporto: cliente dall'elenco oppure nuovo.
 const clTrovati = () => { const q = ($("#aspc")?.value || "").trim(), l = S.asp.clienti; return `<div class="alto cll">${l.slice(0, 40).map(c => `<button type="button" data-a="aspScegli" data-v="${c.id}"><b>${esc(c.nome)}</b><span>${esc(c.tel) || "senza telefono"}</span></button>`).join("")}</div>${l.length > 40 ? `<p class="mut">Altri ${l.length - 40}: scrivi qualche lettera in più.</p>` : l.length ? "" : `<p class="mut">Nessun cliente trovato${q ? ` con "${esc(q)}"` : ""}.</p>`}`; };
@@ -76,11 +90,11 @@ const key = (c, t) => `<span class="key"><i class="${c}"></i>${t}</span>`;
 const tab = (teste, rr) => `<div class="scroll"><table><tr>${teste.map(([t, n]) => `<th class="${n ? "n" : ""}">${t}</th>`).join("")}</tr>${rr.map(r => `<tr>${r.map((c, i) => `<td class="${teste[i][1] ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
 const VISTE = {
   sala() {
-    const sale = [...new Set(D.tavoli.map(t => t.sala))], di = t => D.ordini.find(o => o.tavolo_id === t.id); S.sala ??= sale[0];
+    const sale = [...new Set(D.tavoli.map(t => t.sala))], di = t => D.ordini.find(o => o.tavolo_id === t.id); if (!sale.includes(S.sala)) S.sala = sale[0]; const un = S.unisci;
     return `<div class="bar">${sale.map(s => { const ts = D.tavoli.filter(t => t.sala === s); return `<button data-a="cambiaSala" data-v="${esc(s)}" class="${S.sala === s ? "on" : ""}">${esc(s)} ${ts.filter(di).length}/${ts.length}</button>`; }).join("")}
     ${key("libero", "Libero")}${key("pren", "Prenotato")}${key("occ", "Da inviare")}${key("inv", "Comanda inviata")}${key("conto", "Chiesto conto")}
-    ${S.sposta ? `<b class="push">Tocca il tavolo libero di destinazione</b><button data-a="nonSpostare">Annulla</button>` : `<button class="push ${S.layout ? "on" : ""}" data-a="layout">${S.layout ? "Fine: blocca i tavoli" : "Disponi i tavoli"}</button>`}</div>
-    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : t.prenotato ? "pren" : "libero"}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.numero}"><b>${t.numero}</b>${o ? `${o.nome ? `<small>${esc(o.nome)}</small>` : ""}<small>${o.coperti} cop. ${eur(o.totale)}</small>` : t.prenotato ? `<small>${esc(t.prenotato)}</small>` : ""}</button>`; }).join("")}</div></div>`;
+    ${un ? `<b class="push">${un.length ? "Scelti: " + un.map(i => D.tavoli.find(t => t.id === i).etichetta).join(", ") : "Tocca i tavoli da unire"}</b><button class="pri" data-a="unisciSi" ${dis(un.length > 1)}>Unisci</button><button data-a="unisciNo">Annulla</button>` : S.layout ? `<button class="push" data-a="nuovoTavolo">Nuovo tavolo</button><button class="on" data-a="layout">Fine modifiche</button>` : S.sposta ? `<b class="push">Tocca il tavolo libero di destinazione</b><button data-a="nonSpostare">Annulla</button>` : `<button class="push" data-a="unisci">Unisci tavoli</button><button data-a="layout">Modifica tavoli</button>`}</div>${S.layout ? `<p class="notac">Trascina un tavolo per spostarlo, trascina il suo angolo in basso a destra per cambiarne la misura, toccalo per numero, sala, girarlo o eliminarlo.</p>` : ""}
+    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : t.prenotato ? "pren" : "libero"}${un?.includes(t.id) ? " scelto-t" : ""}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.etichetta}"><b>${esc(t.etichetta)}</b>${o ? `${o.nome ? `<small>${esc(o.nome)}</small>` : ""}<small>${o.coperti} cop. ${eur(o.totale)}</small>` : t.prenotato ? `<small>${esc(t.prenotato)}</small>` : ""}</button>`; }).join("")}</div></div>`;
   },
   asporto() {
     const as = D.ordini.filter(o => o.tipo === "asporto"), i = D.impostazioni, m = h => +h.slice(0, 2) * 60 + +h.slice(3), sl = new Set(as.map(o => o.ora)), n = as.reduce((s, o) => s + pizze(o), 0);
@@ -108,7 +122,7 @@ const VISTE = {
     <div><h2>Piatti${x.piatti.length > 100 ? ` (primi 100 di ${x.piatti.length})` : ""}</h2>${tab([["Piatto", 0], ["Categoria", 0], ["Venduti", 1], ["Incasso €", 1]], x.piatti.slice(0, 100).map(p => [esc(p.k), esc(p.cat), p.n, eurM(p.tot)]))}<h2>Varianti${x.varianti.length > 50 ? " (prime 50)" : ""}</h2>${tab([["Variante", 0], ["Volte", 1], ["Incasso €", 1]], x.varianti.slice(0, 50).map(p => [esc(p.k), p.n, eurM(p.tot)]))}</div></div>` : `<p class="mut">Nessun conto chiuso in questo periodo.</p>`}`;
   },
   piatti() {
-    return `<div class="bar"><button class="pri" data-a="piatto">Nuovo piatto</button><button class="pri" data-a="variante">Nuova variante</button></div>${D.categorie.map(c => `<h2>${esc(c.nome)}</h2>${tab([["Piatto", 0], ["Stampa in", 0], ["Prezzo €", 1], ["", 1]], D.piatti.filter(p => p.categoria_id === c.id).map(p => [esc(p.nome), esc(rep(p.reparto_id || c.reparto_id)), eur(p.prezzo), `<button data-a="piatto" data-v="${p.id}">Modifica</button>`]))}`).join("")}
+    return `<div class="bar"><button class="pri" data-a="piatto">Nuovo piatto</button><button class="pri" data-a="variante">Nuova variante</button><button class="pri" data-a="categoria">Nuova categoria</button></div>${D.categorie.map((c, i) => { const pp = D.piatti.filter(p => p.categoria_id === c.id); return `<div class="bar cath"><h2><i style="background:${esc(c.colore)}"></i>${esc(c.nome)}</h2><button data-a="categoria" data-v="${c.id}">Modifica categoria</button><button data-a="catSu" data-v="${c.id}" aria-label="Sposta ${esc(c.nome)} in su" ${dis(i)}>↑</button><button data-a="catGiu" data-v="${c.id}" aria-label="Sposta ${esc(c.nome)} in giù" ${dis(i < D.categorie.length - 1)}>↓</button></div>${pp.length ? tab([["Piatto", 0], ["Categoria", 0], ["Stampa in", 0], ["Prezzo €", 1], ["", 1]], pp.map(p => [esc(p.nome), `<select data-c="piattocat" data-v="${p.id}" aria-label="Categoria di ${esc(p.nome)}">${opz(D.categorie, c.id)}</select>`, esc(rep(p.reparto_id || c.reparto_id)), eur(p.prezzo), `<button data-a="piatto" data-v="${p.id}">Modifica</button>`])) : `<p class="mut">Nessun piatto: creane uno con "Nuovo piatto" oppure spostane uno qui cambiando la sua categoria.</p>`}`; }).join("")}
     <h2>Varianti</h2>${tab([["Variante", 0], ["Prezzo €", 1], ["", 1]], D.varianti.map(v => [esc(v.nome), eur(v.prezzo), `<button data-a="variante" data-v="${v.id}">Modifica</button>`]))}`;
   },
   clienti() { const c = Array.isArray(S.extra) ? S.extra : []; return `<div class="bar"><input type="search" data-c="cerca" placeholder="Cerca nome o telefono" aria-label="Cerca cliente" value="${esc(S.cerca)}"></div>${c.length ? tab([["Cliente", 0], ["Telefono", 0], ["Note", 0], ["Ordini", 1], ["Speso €", 1], ["Ultimo", 0], ["", 1]], c.map(x => [esc(x.nome), esc(x.tel), esc(x.note), x.n, eur(x.tot), dataIt(x.ultimo), `<button data-a="cliente" data-v="${x.id}">Modifica</button>`])) : `<p class="mut">Nessun cliente. Si aggiungono da soli con gli ordini d'asporto.</p>`}`; },
@@ -159,7 +173,7 @@ function dCassa() {
 }
 const scontiPuri = () => ord().sconti.map(({ tipo, valore, nome }) => ({ tipo, valore, nome }));
 function vOrdine() {
-  const o = ord(), l = riga(), mod = l && l.reparto_id && !l.inviata, us = [...new Set(o.righe.map(r => r.uscita))], ev = D.varianti.filter(v => v.evidenza), dis = c => c ? "" : "disabled";
+  const o = ord(), l = riga(), mod = l && l.reparto_id && !l.inviata, us = [...new Set(o.righe.map(r => r.uscita))], ev = D.varianti.filter(v => v.evidenza);
   return `<div class="ord ${S.mv === "menu" ? "menu" : "conto-v"}">
   <div class="mtab"><button data-a="mv" data-v="menu" class="${S.mv === "menu" ? "on" : ""}">Menu</button><button data-a="mv" data-v="conto" class="${S.mv !== "menu" ? "on" : ""}">Comanda ${eur(o.totale)} €</button></div>
   <div class="cats">${D.categorie.map(c => `<button data-a="cat" data-v="${c.id}" class="${S.cat === c.id ? "on" : ""}">${esc(c.nome)}</button>`).join("")}</div>
@@ -167,7 +181,7 @@ function vOrdine() {
   <div class="vars"><div class="bar"><button data-a="con" class="${S.senza ? "" : "on"}">+ Con</button><button data-a="senza" class="${S.senza ? "on" : ""}">− Senza</button>${ev.map(v => `<button data-a="var" data-v="${v.id}" ${dis(mod && l.categoria === "Pizze")}>${esc(v.nome)} +${eur(v.prezzo)}</button>`).join("")}<button data-a="nota" ${dis(mod)}>Nota</button><span class="mut">${l ? "su: " + esc(l.nome) : "Tocca una riga per modificarla"}</span></div>
   <div class="vg">${D.varianti.filter(v => !v.evidenza).map(v => `<button data-a="var" data-v="${v.id}">${esc(v.nome)}</button>`).join("")}</div></div></div>
   <section class="tk"><div class="bar" style="margin:0;flex-wrap:nowrap"><button data-a="indietro">Indietro</button><h2 style="margin:0">${esc(nome(o))}</h2></div>
-  ${o.tipo === "sala" ? `<button class="nomet" data-a="nomeTavolo">${o.nome ? "Cambia nome prenotazione" : "+ Nome prenotazione"}</button>` : ""}
+  ${o.tipo === "sala" ? `<div class="bar nomi"><button class="nomet" data-a="nomeTavolo">${o.nome ? "Cambia nome prenotazione" : "+ Nome prenotazione"}</button>${o.uniti ? `<button class="nomet" data-a="separa_t" data-v="${o.tavolo_id}">Separa tavolata</button>` : ""}</div>` : ""}
   ${o.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(o.note)}</p>` : ""}
   ${o.tipo === "sala" ? `<div class="g g6">${[1, 2, 3, 4, 5, 6].map(u => `<button data-a="usc" data-v="${u}" class="${S.usc === u ? "on" : ""}" aria-label="Uscita ${u}">${u}ª</button>`).join("")}</div>` : ""}
   <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}${r.pagate ? ` (${r.pagate === r.qta ? "pagato" : r.pagate + " pagati"})` : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
@@ -187,15 +201,28 @@ async function carica() {
 const menoGiorni = n => { const d = new Date(D.giorno + "T12:00"); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const conSel = f => { if (!riga()) { toast("Prima scegli un piatto"); return; } return f(S.sel); };
 const A = {
-  async vai(v) { D = await leggi("stato"); Object.assign(S, { view: v, ord: null, gg: null, sposta: null, layout: false, extra: null }); await carica(); },
-  cambiaSala(v) { S.sala = v; }, cat(v) { S.cat = +v; }, usc(v) { S.usc = +v; }, con() { S.senza = false; }, senza() { S.senza = true; }, mv(v) { S.mv = v; }, sel(v) { S.sel = +v; }, indietro() { S.ord = null; }, chiudi, nonSpostare() { S.sposta = null; }, layout() { S.layout = !S.layout; }, apri(v) { apriOrdine(+v); },
+  async vai(v) { D = await leggi("stato"); Object.assign(S, { view: v, ord: null, gg: null, unisci: null, layout: false, sposta: null, layout: false, extra: null }); await carica(); },
+  cambiaSala(v) { S.sala = v; if (S.unisci) S.unisci = []; }, cat(v) { S.cat = +v; }, usc(v) { S.usc = +v; }, con() { S.senza = false; }, senza() { S.senza = true; }, mv(v) { S.mv = v; }, sel(v) { S.sel = +v; }, indietro() { S.ord = null; }, chiudi, nonSpostare() { S.sposta = null; }, layout() { S.layout = !S.layout; }, apri(v) { apriOrdine(+v); },
   async tavolo(v) {
-    if (S.layout) return;
+    if (S.layout) { if (S.mosso) { S.mosso = false; return; } return dTavolo(+v); }
+    if (S.unisci) { const i = S.unisci.indexOf(+v); i < 0 ? S.unisci.push(+v) : S.unisci.splice(i, 1); return; }
     const o = D.ordini.find(o => o.tavolo_id === +v);
     if (S.sposta) { await api("ordine/sposta", { ordine: S.sposta, tavolo: +v }); S.sposta = null; return toast("Tavolo spostato"); }
     if (o) return apriOrdine(o.id);
-    dlg(`<h2>Tavolo ${D.tavoli.find(t => t.id === +v).numero}: quanti coperti?</h2><div class="prenr"><label>Nome della prenotazione (facoltativo)<input id="pren" maxlength="30" autocomplete="off" value="${esc(D.tavoli.find(t => t.id === +v).prenotato)}"></label><button data-a="prenota" data-v="${v}">Salva nome e lascia libero</button></div><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>`);
+    const tv = D.tavoli.find(t => t.id === +v);
+    dlg(`<h2>Tavolo ${esc(tv.etichetta)}: quanti coperti?</h2><div class="prenr"><label>Nome della prenotazione (facoltativo)<input id="pren" maxlength="30" autocomplete="off" value="${esc(D.tavoli.find(t => t.id === +v).prenotato)}"></label><button data-a="prenota" data-v="${v}">Salva nome e lascia libero</button></div><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>${tv.uniti ? ` <button data-a="separa_t" data-v="${v}">Separa la tavolata</button>` : ""}`);
   },
+  unisci() { S.unisci = []; }, unisciNo() { S.unisci = null; },
+  async unisciSi() { const r = await api("tavolo/unisci", { tavoli: S.unisci, rapporto: rapporto() }); S.unisci = null; toast("Tavolata " + D.tavoli.find(t => t.id === r.tavolo).etichetta); },
+  async separa_t(v) { await api("tavolo/separa", { id: +v }); if ($("#dlg").open) chiudi(); toast("Tavoli separati"); },
+  nuovoTavolo: () => dTavolo(null),
+  async gira(v) { const t = D.tavoli.find(t => t.id === +v), r = rapporto(), w = Math.min(t.h / r, 100), h = Math.min(t.w * r, 100), c = (p, m) => Math.round(Math.min(Math.max(p, 0), 100 - m) * 10) / 10; await api("tavolo/posizione", { id: t.id, w, h, x: c(t.x + (t.w - w) / 2, w), y: c(t.y + (t.h - h) / 2, h) }); chiudi(); },
+  togliTavolo(v) { const t = D.tavoli.find(t => t.id === +v); dlg(`<h2>Eliminare il tavolo ${t.numero}?</h2><p>Sparisce dalla mappa. I conti passati restano nelle statistiche.</p><div class="g g2"><button data-a="chiudi">No, lascialo</button><button class="del" data-a="togliTavoloSi" data-v="${v}">Elimina tavolo</button></div>`); },
+  async togliTavoloSi(v) { await api("tavolo/togli", { id: +v }); chiudi(); },
+  async scambia() { await api("tavolo/salva", { ...S.scambio, scambia: true }); chiudi(); toast("Numeri scambiati"); },
+  categoria(v) { const c = D.categorie.find(c => c.id === +v); dlg(`<h2>${c ? "Modifica categoria" : "Nuova categoria"}</h2><form data-f="categoria"><input type="hidden" name="id" value="${c?.id ?? ""}"><label>Nome<input name="nome" required maxlength="20" autocomplete="off" value="${esc(c?.nome)}" ${c?.fissa ? "readonly" : ""}></label>${c?.fissa ? `<p class="mut">Il nome non si cambia: lo usano il programma e il collegamento con il sito.</p>` : ""}<label>Stampa in<select name="reparto">${opz(D.reparti, c?.reparto_id ?? D.reparti.find(r => r.nome === "Cucina")?.id)}</select></label><label>Colore<input type="color" name="colore" value="${esc(c?.colore || "#4a6fa5")}"></label>${btn2("Salva categoria")}</form>${c && !c.fissa ? `<br><button class="del" data-a="togliCategoria" data-v="${c.id}">Elimina categoria</button>` : ""}`); },
+  async togliCategoria(v) { await api("categoria/togli", { id: +v }); chiudi(); },
+  catSu: v => api("categoria/sposta", { id: +v, verso: -1 }), catGiu: v => api("categoria/sposta", { id: +v, verso: 1 }),
   async coperti(v) { const [t, c] = v.split(":").map(Number), r = await api("ordine/nuovo", { tipo: "sala", tavolo: t, coperti: c, prenotazione: $("#pren").value }); chiudi(); apriOrdine(r.ordine); },
   async prenota(v) { const n = $("#pren").value.trim(); await api("tavolo/prenota", { id: +v, nome: n }); chiudi(); toast(n ? "Tavolo prenotato: " + n : "Prenotazione tolta"); },
   nomeTavolo() { dlg(`<h2>Nome della prenotazione</h2><form data-f="nomeTavolo"><label>Nome (vuoto per toglierlo)<input name="nome" maxlength="30" autofocus autocomplete="off" value="${esc(ord().nome)}"></label>${btn2("Salva nome")}</form>`); },
@@ -316,6 +343,12 @@ const F = {
     const nome = [x.nome, x.cognome].map(s => (s || "").trim()).filter(Boolean).join(" ");
     const r = await api("ordine/nuovo", { tipo: "asporto", ora: S.asp.ora, tel: x.tel, ...(x.cliente ? { cliente: +x.cliente } : { nome }) }); chiudi(); apriOrdine(r.ordine);
   },
+  async tavolo(x) {
+    const id = +x.id || null, b = { id, numero: +x.numero, sala: x.sala.trim() }, t = D.tavoli.find(t => t.id === id), altro = D.tavoli.find(t => t.numero === b.numero && t.id !== id);
+    if (t && altro && !altro.uniti) { S.scambio = b; return dlg(`<h2>Il tavolo ${b.numero} esiste già</h2><p>Vuoi scambiare i numeri? Questo diventa il ${b.numero} e l'altro diventa il ${t.numero}.</p><div class="g g2"><button data-a="chiudi">Annulla</button><button class="pri" data-a="scambia">Scambia i numeri</button></div>`); }
+    await api("tavolo/salva", { ...b, ...(t ? {} : postoLibero(b.sala)) }); S.sala = D.tavoli.find(t => t.numero === b.numero).sala; chiudi();
+  },
+  async categoria(x) { await api("categoria/salva", { id: +x.id || null, nome: x.nome, colore: x.colore, reparto: +x.reparto }); chiudi(); },
   async nomeTavolo(x) { await api("ordine/nome", { ordine: S.ord, nome: x.nome }); chiudi(); },
   async sconto(x) { await api("ordine/sconti", { ordine: S.ord, sconti: [...scontiPuri(), { tipo: x.tipo, valore: cent(x.valore), nome: x.nome }] }); dCassa(); },
   async modifica(x) { await api("riga/modifica", { riga: S.sel, qta: +x.qta, prezzo: cent(x.prezzo) }); if (!$("#dlg .papers")) chiudi(); },
@@ -339,6 +372,7 @@ const F = {
   async imp(x) { await api("impostazioni/salva", { ...x, coperto: cent(x.coperto), asporto_passo: +x.asporto_passo, reparto_conto: +x.reparto_conto }); toast("Impostazioni salvate"); }
 };
 const C = {
+  async piattocat(v, e) { await api("piatto/categoria", { id: +e.dataset.v, categoria: +v }); const p = D.piatti.find(p => p.id === +e.dataset.v), c = D.categorie.find(c => c.id === +v); toast(`${p.nome}: ora in ${c.nome}, stampa in ${rep(p.reparto_id || c.reparto_id)}`); },
   stc(v) { S.stc = v; }, stq(v) { S.stq = v; },
   async giorno(v) { if (v) { S.gg = v; await carica(); } },
   async da(v) { if (v) { S.da = v; await carica(); } }, async a(v) { if (v) { S.a = v; await carica(); } }, async cerca(v) { S.cerca = v; await carica(); },
@@ -358,10 +392,12 @@ document.addEventListener("input", e => { if (e.target.id === "aspc") cercaAspor
 document.addEventListener("change", e => { const k = e.target.dataset.c; if (k) passo(() => C[k](e.target.value, e.target)); });
 document.addEventListener("pointerdown", e => {
   const b = S.layout && e.target.closest(".tav"); if (!b) return; e.preventDefault(); b.setPointerCapture(e.pointerId);
-  const m = $(".map").getBoundingClientRect(), t = D.tavoli.find(t => t.id === +b.dataset.v), dx = e.clientX, dy = e.clientY; let x = t.x, y = t.y;
+  const m = $(".map").getBoundingClientRect(), t = D.tavoli.find(t => t.id === +b.dataset.v), dx = e.clientX, dy = e.clientY, q = b.getBoundingClientRect(), ang = q.right - dx < 22 && q.bottom - dy < 22; let x = t.x, y = t.y, w = t.w, h = t.h; S.mosso = false;
   const lim = (v, max) => Math.round(Math.min(Math.max(v, 0), Math.max(max, 0)) * 10) / 10;
-  b.onpointermove = v => { x = lim(t.x + (v.clientX - dx) / m.width * 100, 100 - t.w); y = lim(t.y + (v.clientY - dy) / m.height * 100, 100 - t.h); b.style.left = x + "%"; b.style.top = y + "%"; };
-  b.onpointerup = () => { b.onpointermove = b.onpointerup = null; if (x !== t.x || y !== t.y) passo(() => api("tavolo/posizione", { id: t.id, x, y })); };
+  b.onpointermove = v => { if (!S.mosso && Math.hypot(v.clientX - dx, v.clientY - dy) < 5) return; S.mosso = true;
+    if (ang) { w = Math.max(lim(t.w + (v.clientX - dx) / m.width * 100, 100 - t.x), 3); h = Math.max(lim(t.h + (v.clientY - dy) / m.height * 100, 100 - t.y), 5); b.style.width = w + "%"; b.style.height = h + "%"; return; }
+    x = lim(t.x + (v.clientX - dx) / m.width * 100, 100 - t.w); y = lim(t.y + (v.clientY - dy) / m.height * 100, 100 - t.h); b.style.left = x + "%"; b.style.top = y + "%"; };
+  b.onpointerup = () => { b.onpointermove = b.onpointerup = null; if (S.mosso) passo(() => api("tavolo/posizione", { id: t.id, x, y, w, h })); };
 });
 setInterval(async () => { try {
     const v = await leggi("avvisi"); if (!D) return; D.problemi = v.problemi; D.avvisiSito = v.sito;

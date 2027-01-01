@@ -109,3 +109,7 @@ a.btn{display:flex;align-items:center;justify-content:center;text-align:center;t
 .scelto{background:var(--libero);padding:10px 12px;border-radius:8px}
 .bar select{width:auto}
 #dlg .g+label{display:block;margin-top:10px}
+.muovi .tav::after{content:"";position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--ink) 50%)}
+.scelto-t{outline:4px solid var(--ink)}
+.nomi{margin:0;gap:6px}.cath{margin-top:18px}.cath h2{margin:0;display:flex;align-items:center;gap:8px}.cath i{width:16px;height:16px;border-radius:4px}
+input[type=color]{width:80px;padding:4px}

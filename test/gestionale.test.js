@@ -149,7 +149,7 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN nome; ALTER TABLE tavoli DROP COLUMN pren_nome; ALTER TABLE tavoli DROP COLUMN pren_giorno; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN tavolo_n; ALTER TABLE tavoli DROP COLUMN attivo; ALTER TABLE tavoli DROP COLUMN unito_a; ALTER TABLE tavoli DROP COLUMN unito_giorno; ALTER TABLE tavoli DROP COLUMN prima; ALTER TABLE ordini DROP COLUMN nome; ALTER TABLE tavoli DROP COLUMN pren_nome; ALTER TABLE tavoli DROP COLUMN pren_giorno; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
 });
 test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
@@ -233,4 +233,33 @@ test("statistiche: categorie e piatti per data, anche da QuickConto", async () =
   const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; for (const n of ["Margherita", "Fanta"]) await si("riga/aggiungi", { ordine: id, piatto: piatto(n) }); await si("ordine/incassa", { ordine: id, pagamento: "Carta", atteso: 750 });
   const x = await get("statistiche?da=2025-05-01&a=2025-05-31&date=1"); A.deepEqual(x.categorie, [{ k: "Pizze", n: 3, tot: 1500 }]); A.equal(x.totale.tot, 1900); A.deepEqual(x.date.map(r => [r.g, r.k, r.n, r.tot]), [["2025-05-11", "Margherita", 1, 500], ["2025-05-10", "Margherita", 2, 1000]]);
   const y = await get(`statistiche?da=${st.giorno}&a=${st.giorno}&date=1`); A.deepEqual(y.date.map(r => [r.g, r.k, r.cat]), [[st.giorno, "Margherita", "Pizze"], [st.giorno, "Fanta", "Bevande"]]); A.equal((await get("statistiche?da=2025-05-01&a=2025-05-31")).date, undefined);
+});
+test("categorie: Contorni, nuove, rinomina, ordine, spostamento dei piatti", async () => {
+  const cat = n => st.categorie.find(c => c.nome === n), nomi = () => st.categorie.map(c => c.nome); A.equal(nomi().indexOf("Contorni"), nomi().indexOf("Secondi") + 1);
+  const nuova = { nome: "Fritti", colore: "#112233", reparto: reparto("Pizzeria") }; await si("categoria/salva", nuova); A.equal((await post("categoria/salva", { ...nuova, nome: "fritti" })).http, 400); A.equal((await post("categoria/salva", { ...nuova, nome: "X", colore: "red;" })).http, 400);
+  await si("piatto/categoria", { id: piatto("Bocconcini di maiale"), categoria: cat("Fritti").id }); const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Bocconcini di maiale") }); A.equal(o(id).righe[0].reparto_id, reparto("Pizzeria"));
+  A.match((await post("categoria/togli", { id: cat("Fritti").id })).errore, /spostali/); await si("categoria/salva", { ...nuova, id: cat("Fritti").id, nome: "Fritture" }); A.equal(o(id).righe[0].categoria, "Fritture");
+  A.equal((await post("categoria/salva", { ...nuova, id: cat("Pizze").id, nome: "Pizza" })).http, 400); A.equal((await post("categoria/togli", { id: cat("MENU").id })).http, 400);
+  await si("categoria/sposta", { id: cat("Fritture").id, verso: -1 }); A.equal(nomi().at(-2), "Fritture"); await si("piatto/categoria", { id: piatto("Bocconcini di maiale"), categoria: cat("Secondi").id }); await si("categoria/togli", { id: cat("Fritture").id }); A.equal(cat("Fritture"), undefined);
+});
+test("tavoli: nuovo, numero, scambio, misura, eliminazione; i conti passati non cambiano", async () => {
+  const t = n => st.tavoli.find(t => t.numero === n), a = t(1), b = t(2), sala = a.sala, vecchio = (await si("ordine/nuovo", { tipo: "sala", tavolo: a.id, coperti: 1 })).ordine;
+  A.match((await post("tavolo/salva", { id: a.id, numero: 500, sala })).errore, /occupato/); A.equal((await post("tavolo/togli", { id: a.id })).http, 400);
+  await si("ordine/incassa", { ordine: vecchio, pagamento: "Carta", atteso: 200 });
+  A.equal((await post("tavolo/salva", { id: a.id, numero: 2, sala })).http, 400); await si("tavolo/salva", { id: a.id, numero: 2, sala, scambia: true }); A.equal(t(2).id, a.id); A.equal(t(1).id, b.id);
+  await si("tavolo/salva", { numero: 500, sala: "Giardino", x: 5, y: 5, w: 8, h: 10 }); A.equal(t(500).sala, "Giardino"); A.equal((await post("tavolo/salva", { numero: 500, sala, x: 5, y: 5, w: 8, h: 10 })).http, 400);
+  await si("tavolo/posizione", { id: t(500).id, x: 1, y: 2, w: 20, h: 6 }); A.equal(t(500).w, 20); A.equal((await post("tavolo/posizione", { id: t(500).id, x: 1, y: 2, w: 0, h: 6 })).http, 400);
+  await si("tavolo/togli", { id: a.id }); A.equal(t(2), undefined); await si("tavolo/salva", { numero: 2, sala, x: 5, y: 5, w: 8, h: 10 });
+  A.equal((await get("giornata?giorno=" + st.giorno)).chiusi[0].tavolo, "1");
+});
+test("tavolata: unisce i conti, si separa al pagamento, a fine serata e a mano", async () => {
+  const t = n => st.tavoli.find(t => t.numero === n), [a, b, c] = [1, 3, 22].map(t), geo = x => [x.x, x.y, x.w, x.h], nuovo = async (x, cop, p) => { const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: x.id, coperti: cop })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto(p), uscita: 1 }); return id; };
+  const ob = await nuovo(b, 2, "Praga"), oc = await nuovo(c, 3, "Regina"); await si("ordine/invia", { ordine: ob }); await si("ordine/sconti", { ordine: oc, sconti: [{ tipo: "%", valore: 1000, nome: "" }] });
+  const ids = [a.id, b.id, c.id]; A.match((await post("tavolo/unisci", { tavoli: ids, rapporto: 1.8 })).errore, /sconto/); A.equal(st.tavoli.length, (await get("stato")).tavoli.length); await si("ordine/sconti", { ordine: oc, sconti: [] });
+  A.equal((await si("tavolo/unisci", { tavoli: ids, rapporto: 1.8 })).tavolo, b.id); A.equal(st.ordini.length, 1); A.equal(o(ob).tavolo, "1+3+22"); A.equal(o(ob).coperti, 5); A.equal(o(ob).totale, 1000 + 900 + 700); A.equal(o(ob).daInviare, 1); A.equal(t(1), undefined); A.ok(t(3).w * t(3).h > b.w * b.h);
+  A.match((await post("ordine/nuovo", { tipo: "sala", tavolo: a.id, coperti: 1 })).errore, /tavolata/); A.match(JSON.stringify((await si("ordine/invia", { ordine: ob })).stampe), /TAVOLO 1\+3\+22/);
+  const nn = (await si("ordine/nuovo", { tipo: "banco" })).ordine; A.equal(o(nn).numero, 3, "il numero gia' stampato non si riusa");
+  await si("ordine/incassa", { ordine: ob, pagamento: "Carta", atteso: 2600 }); A.deepEqual(geo(t(3)), geo(b)); A.ok(t(1) && t(22)); A.equal((await get("giornata?giorno=" + st.giorno)).chiusi[0].tavolo, "1+3+22");
+  await si("tavolo/prenota", { id: c.id, nome: "Rossi" }); await si("tavolo/unisci", { tavoli: [a.id, c.id], rapporto: 1.8 }); A.equal(t(1).prenotato, "Rossi"); await si("tavolo/unisci", { tavoli: [b.id, a.id], rapporto: 1.8 }); A.equal(t(3).etichetta, "1+3+22"); await si("tavolo/separa", { id: b.id }); for (const [n, x] of [[1, a], [3, b], [22, c]]) A.deepEqual(geo(t(n)), geo(x));
+  await si("tavolo/unisci", { tavoli: [a.id, c.id], rapporto: 1.8 }); app.db.exec("UPDATE tavoli SET unito_giorno='2020-01-01' WHERE unito_a IS NOT NULL"); st = await get("stato"); A.ok(t(22)); A.deepEqual(geo(t(1)), geo(a));
 });

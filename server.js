@@ -34,7 +34,9 @@ function crea(dir, opz = {}) {
     return { lordo, sconti, sconto: lordo - resto, totale: resto };
   }
   const daInviare = rs => rs.filter(r => r.reparto_id && !r.inviata);
-  const SEL = `SELECT o.*,t.numero tavolo,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
+  // Una tavolata si chiama con tutti i suoi numeri: "10+11".
+  const ETI = "(SELECT group_concat(n,'+') FROM (SELECT u.numero n FROM tavoli u WHERE u.id=t.id OR u.unito_a=t.id ORDER BY u.numero))";
+  const SEL = `SELECT o.*,COALESCE(o.tavolo_n,${ETI}) tavolo,(SELECT COUNT(*) FROM tavoli u WHERE u.unito_a=o.tavolo_id) uniti,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
   const ordine = id => q1(`${SEL} WHERE o.id=? AND o.${APERTI}`, id) ?? no("Ordine non trovato o già chiuso");
   const riga = id => { const r = q1("SELECT * FROM righe WHERE id=? AND annullata=0", id) ?? no("Riga non trovata"); r.varianti = JSON.parse(r.varianti); r.o = ordine(r.ordine_id); return r; };
   const modificabile = id => { const r = riga(id); if (!r.reparto_id) no("Prima scegli un piatto"); if (r.inviata) no("Riga già inviata: toglila e reinseriscila"); return r; };
@@ -95,7 +97,7 @@ function crea(dir, opz = {}) {
     return c?.id ?? Number(run("INSERT INTO clienti(nome,tel) VALUES(?,?)", nome, tel).lastInsertRowid);
   }
   function creaOrdine({ tipo, tavolo, coperti = 0, ora, nome, tel, note = "", cliente: scelto, prenotazione = "" }) {
-    const g = giornata(), n = q1("SELECT COALESCE(MAX(numero),0)+1 n FROM ordini WHERE giorno=?", g).n, asp = tipo === "asporto";
+    const g = giornata(), n = Math.max(q1("SELECT COALESCE(MAX(numero),0) n FROM ordini WHERE giorno=?", g).n, imp().ultimo_numero.startsWith(g + ":") ? +imp().ultimo_numero.slice(11) : 0) + 1, asp = tipo === "asporto";
     // Cliente preso dall'elenco: resta lo stesso anche se si corregge o si aggiunge il telefono.
     let c = null;
     if (asp && scelto) { c = esiste("clienti", scelto, "Cliente"); tel = testo(tel, 20, "Telefono", true); if (tel) run("UPDATE clienti SET tel=? WHERE id=?", tel, c); } else if (asp) c = cliente(nome, tel);
@@ -117,10 +119,35 @@ function crea(dir, opz = {}) {
   function chiudiOrdine(id, metodo) {
     const k = conto(id), m = new Set(pagamenti(id).map(p => p.metodo)); if (metodo) m.add(metodo);
     run("UPDATE ordini SET stato='chiuso',pagamento=?,totale=?,sconto=?,chiuso=? WHERE id=?", m.size === 1 ? [...m][0] : "Misto", k.totale, k.sconto, adesso(), id);
+    const t = fissaTavolo(id); if (t) separa(t); // pagato il conto, la tavolata si scioglie
+  }
+  const fissaTavolo = id => { run(`UPDATE ordini SET tavolo_n=(SELECT ${ETI} FROM tavoli t WHERE t.id=ordini.tavolo_id) WHERE id=?`, id); return q1("SELECT tavolo_id t FROM ordini WHERE id=?", id).t; };
+  function separa(id) {
+    const t = q1("SELECT prima FROM tavoli WHERE id=?", id); if (!t.prima) return;
+    const p = JSON.parse(t.prima); run("UPDATE tavoli SET x=?,y=?,w=?,h=?,prima='' WHERE id=?", p.x, p.y, p.w, p.h, id); run("UPDATE tavoli SET unito_a=NULL,unito_giorno='' WHERE unito_a=?", id);
+  }
+  // Le tavolate valgono per la serata, a meno che il conto sia ancora aperto.
+  const scadute = () => qq(`SELECT DISTINCT unito_a id FROM tavoli WHERE unito_a IS NOT NULL AND unito_giorno<>? AND NOT EXISTS(SELECT 1 FROM ordini o WHERE o.tavolo_id=unito_a AND o.${APERTI})`, giornata()).forEach(t => separa(t.id));
+  const tavolo = id => q1("SELECT * FROM tavoli WHERE id=? AND attivo=1", id) ?? no("Tavolo non trovato");
+  const numeroT = id => q1(`SELECT ${ETI} n FROM tavoli t WHERE t.id=?`, id).n;
+  // Porta il conto di un tavolo dentro quello di un altro.
+  function fondi(a, b) {
+    for (const o of [a, b]) { const chi = nomeOrdine(o).toLowerCase(); if (pagato(o.id)) no(`Il ${chi} ha già una parte pagata: non si può unire`); if (JSON.parse(o.sconti).length) no(`Il ${chi} ha uno sconto: toglilo da Cassa, unisci i tavoli e rimettilo`); }
+    const cop = o => righe(o.id).find(r => !r.reparto_id), ca = cop(a), cb = cop(b);
+    if (ca && cb) {
+      if (ca.prezzo !== cb.prezzo) no("I coperti dei tavoli hanno prezzi diversi: rendili uguali con Modifica e riprova");
+      run("UPDATE righe SET qta=qta+? WHERE id=?", cb.qta, ca.id); run("DELETE FROM righe WHERE id=?", cb.id);
+    }
+    run("UPDATE righe SET ordine_id=?,pos=pos+? WHERE ordine_id=?", a.id, nuovaPos(a.id), b.id);
+    const insieme = (x, y, max) => [...new Set([x, y].filter(Boolean))].join(", ").slice(0, max);
+    run("UPDATE ordini SET stato='aperto',coperti=coperti+?,nome=?,note=?,creato=MIN(creato,?) WHERE id=?", b.coperti, insieme(a.nome, b.nome, 30), insieme(a.note, b.note, 500), b.creato, a.id);
+    run("DELETE FROM ordini WHERE id=?", b.id);
+    // Il numero sparito non si riusa: e' gia' scritto sulle comande in cucina.
+    const u = imp().ultimo_numero; if (b.giorno === giornata() && !(u.startsWith(b.giorno + ":") && +u.slice(11) > b.numero)) run("UPDATE impostazioni SET valore=? WHERE chiave='ultimo_numero'", b.giorno + ":" + b.numero);
   }
   // Prima di incassare i piatti devono essere partiti; al banco partono da soli.
   function inviaPrima(o) { if (!daInviare(righe(o.id)).length) return []; if (o.tipo !== "banco") no("Ci sono piatti non ancora inviati ai reparti"); return invia(o); }
-  const libero = t => { if (q1(`SELECT 1 FROM ordini WHERE tavolo_id=? AND ${APERTI}`, t)) no("Il tavolo è occupato"); return q1("SELECT id FROM tavoli WHERE id=?", t)?.id ?? no("Tavolo non trovato"); };
+  const libero = t => { if (q1(`SELECT 1 FROM ordini WHERE tavolo_id=? AND ${APERTI}`, t)) no("Il tavolo è occupato"); const x = tavolo(t); if (x.unito_a) no("Il tavolo fa parte di una tavolata"); return x.id; };
   const esiste = (tab, id, cosa) => q1(`SELECT id FROM ${tab} WHERE id=?`, id)?.id ?? no(cosa + " non trovato");
 
   const giornoOk = g => /^\d{4}-\d\d-\d\d$/.test(g) ? g : no("Data non valida");
@@ -144,6 +171,8 @@ function crea(dir, opz = {}) {
     return { riepilogo: riepilogo(g), chiusi, storici };
   }
 
+  // Nomi usati dal collegamento con il sito, dal conteggio delle pizze e dai menu con il coperto.
+  const FISSE = new Set(["Pizze", "Antipasti", "Primi", "Secondi", "Brace", "Panini", "Dolci", "Bevande", "MENU"]);
   const AZIONI = {
     "ordine/nuovo"({ tipo, tavolo, coperti, ora, nome, tel, cliente, prenotazione }) {
       if (!["sala", "asporto", "banco"].includes(tipo)) no("Tipo non valido");
@@ -269,12 +298,63 @@ function crea(dir, opz = {}) {
     "ordine/annulla"({ ordine: id }) {
       if (pagato(id)) no("Una parte del conto è già pagata: prima storna i pagamenti da Dividi");
       const o = ordine(id), rs = righe(id).filter(r => r.reparto_id && r.inviata);
-      run("UPDATE ordini SET stato='annullato',totale=?,chiuso=? WHERE id=?", conto(id).totale, adesso(), id);
+      run("UPDATE ordini SET stato='annullato',totale=?,chiuso=? WHERE id=?", conto(id).totale, adesso(), id); fissaTavolo(id);
       sito.annullato(id); return { stampe: comande(o, rs, "ANNULLO") };
     },
     "ordine/pronto"({ ordine: id }) { const o = ordine(id); if (o.tipo !== "asporto") no("Solo per l'asporto"); if (daInviare(righe(id)).length) no("Ci sono piatti non ancora inviati ai reparti"); run("UPDATE ordini SET stato='pronto' WHERE id=?", id); return {}; },
-    "ordine/sposta"({ ordine: id, tavolo }) { if (ordine(id).tipo !== "sala") no("Solo per la sala"); run("UPDATE ordini SET tavolo_id=? WHERE id=?", libero(tavolo), id); return {}; },
-    "tavolo/posizione"({ id, x, y }) { if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 100)) no("Posizione non valida"); run("UPDATE tavoli SET x=?,y=? WHERE id=?", x, y, id); return {}; },
+    "ordine/sposta"({ ordine: id, tavolo }) { const o = ordine(id); if (o.tipo !== "sala") no("Solo per la sala"); run("UPDATE ordini SET tavolo_id=? WHERE id=?", libero(tavolo), id); separa(o.tavolo_id); return {}; },
+    "tavolo/posizione"({ id, x, y, w, h }) {
+      const t = tavolo(id); w ??= t.w; h ??= t.h;
+      if (![x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 100) || ![w, h].every(v => Number.isFinite(v) && v >= 2 && v <= 100)) no("Posizione non valida");
+      run("UPDATE tavoli SET x=?,y=?,w=?,h=? WHERE id=?", x, y, w, h, id); return {};
+    },
+    // Nuovo tavolo, oppure numero e sala di uno esistente. Con "scambia" i due tavoli si scambiano il numero.
+    "tavolo/salva"({ id, numero, sala, x, y, w, h, scambia }) {
+      intero(numero, 1, 999, "Numero del tavolo"); sala = testo(sala, 20, "Sala"); sala = q1("SELECT sala FROM tavoli WHERE attivo=1 AND sala=? COLLATE NOCASE", sala)?.sala ?? sala;
+      const altro = q1("SELECT * FROM tavoli WHERE numero=? AND id<>?", numero, id || 0), cambia = t => { libero(t.id); if (t.prima) no("Prima separa la tavolata"); };
+      if (!id) { if (altro) no(`Il tavolo ${numero} esiste già`); const n = Number(run("INSERT INTO tavoli(numero,sala,x,y,w,h) VALUES(?,?,0,0,10,10)", numero, sala).lastInsertRowid); AZIONI["tavolo/posizione"]({ id: n, x, y, w, h }); return { tavolo: n }; }
+      const t = tavolo(id); if (t.numero !== numero || t.sala !== sala) cambia(t);
+      if (altro) { if (!scambia) no(`Il tavolo ${numero} esiste già`); cambia(altro); run("UPDATE tavoli SET numero=? WHERE id=?", -id, id); run("UPDATE tavoli SET numero=? WHERE id=?", t.numero, altro.id); }
+      run("UPDATE tavoli SET numero=?,sala=? WHERE id=?", numero, sala, id); return {};
+    },
+    "tavolo/togli"({ id }) {
+      libero(id); if (tavolo(id).prima) no("Prima separa la tavolata"); if (q1("SELECT COUNT(*) n FROM tavoli WHERE attivo=1").n < 2) no("Deve restare almeno un tavolo");
+      run("UPDATE tavoli SET attivo=0,numero=? WHERE id=?", -id, id); return {}; // resta nel database per i conti passati, il numero torna libero
+    },
+    "tavolo/unisci"({ tavoli, rapporto }) {
+      if (!Array.isArray(tavoli) || new Set(tavoli).size !== tavoli.length || tavoli.length < 2 || tavoli.length > 20) no("Scegli almeno due tavoli");
+      const r = Number.isFinite(rapporto) && rapporto > 0.2 && rapporto < 6 ? rapporto : 1.8, aperto = id => q1(`${SEL} WHERE o.tavolo_id=? AND o.${APERTI}`, id), g = giornata();
+      let tt = tavoli.map(tavolo); if (tt.some(t => t.unito_a)) no("Uno dei tavoli fa già parte di una tavolata"); if (new Set(tt.map(t => t.sala)).size > 1) no("Si uniscono solo tavoli della stessa sala");
+      const capo = tt.find(t => aperto(t.id)) ?? tt[0], altri = tt.filter(t => t !== capo), lungo = t => Math.max(t.w * r, t.h);
+      for (const t of altri) { const a = aperto(capo.id), b = aperto(t.id); if (b) fondi(a, b); }
+      const pren = [capo, ...altri].filter(t => t.pren_giorno === g && t.pren_nome).map(t => t.pren_nome), nomi = [...new Set(pren)].join(", ").slice(0, 30), o = aperto(capo.id);
+      if (o && !o.nome) run("UPDATE ordini SET nome=? WHERE id=?", nomi, o.id);
+      // Sulla mappa resta un tavolo solo, lungo quanto tutti insieme.
+      const tot = lungo(capo) + altri.reduce((s, t) => s + lungo(t), 0), oriz = capo.w * r >= capo.h, w = oriz ? Math.min(tot / r, 60) : capo.w, h = oriz ? capo.h : Math.min(tot, 80);
+      if (!capo.prima) run("UPDATE tavoli SET prima=? WHERE id=?", JSON.stringify({ x: capo.x, y: capo.y, w: capo.w, h: capo.h }), capo.id);
+      run("UPDATE tavoli SET x=?,y=?,w=?,h=?,pren_nome=?,pren_giorno=? WHERE id=?", Math.max(0, Math.min(capo.x, 100 - w)), Math.max(0, Math.min(capo.y, 100 - h)), w, h, o ? "" : nomi, o || !nomi ? "" : g, capo.id);
+      for (const t of altri) { const figli = qq("SELECT id FROM tavoli WHERE unito_a=?", t.id); separa(t.id); for (const f of [t, ...figli]) run("UPDATE tavoli SET unito_a=?,pren_nome='',pren_giorno='' WHERE id=?", capo.id, f.id); }
+      run("UPDATE tavoli SET unito_giorno=? WHERE unito_a=?", g, capo.id); return { tavolo: capo.id };
+    },
+    "tavolo/separa"({ id }) { if (!tavolo(id).prima) no("Questo tavolo non è unito ad altri"); separa(id); return {}; },
+    "piatto/categoria"({ id, categoria }) { esiste("piatti", id, "Piatto"); run("UPDATE piatti SET categoria_id=? WHERE id=?", esiste("categorie", categoria, "Categoria"), id); return {}; },
+    "categoria/salva"({ id, nome, colore, reparto }) {
+      nome = testo(nome, 20, "Nome"); if (!/^#[0-9a-f]{6}$/i.test(colore)) no("Colore non valido"); esiste("reparti", reparto, "Reparto");
+      if (qq("SELECT id,nome FROM categorie").some(c => c.id !== id && c.nome.toLowerCase() === nome.toLowerCase())) no("Questa categoria esiste già");
+      if (!id) { run("INSERT INTO categorie(nome,colore,reparto_id,ordine) VALUES(?,?,?,(SELECT COALESCE(MAX(ordine),0)+1 FROM categorie))", nome, colore, reparto); return {}; }
+      const c = q1("SELECT * FROM categorie WHERE id=?", id) ?? no("Categoria non trovata");
+      if (c.nome !== nome) { if (FISSE.has(c.nome)) no(`Il nome "${c.nome}" serve al programma e al sito: non si può cambiare`); run("UPDATE righe SET categoria=? WHERE categoria=?", nome, c.nome); }
+      run("UPDATE categorie SET nome=?,colore=?,reparto_id=? WHERE id=?", nome, colore, reparto, id); return {};
+    },
+    "categoria/sposta"({ id, verso }) {
+      const l = qq("SELECT id FROM categorie ORDER BY ordine,id").map(c => c.id), i = l.indexOf(id), j = i + (verso < 0 ? -1 : 1); if (i < 0) no("Categoria non trovata");
+      if (j >= 0 && j < l.length) [l[i], l[j]] = [l[j], l[i]]; l.forEach((c, n) => run("UPDATE categorie SET ordine=? WHERE id=?", n, c)); return {};
+    },
+    "categoria/togli"({ id }) {
+      const c = q1("SELECT * FROM categorie WHERE id=?", id) ?? no("Categoria non trovata"); if (FISSE.has(c.nome)) no("Questa categoria serve al programma e al sito: non si può togliere");
+      if (q1("SELECT 1 FROM piatti WHERE categoria_id=? AND attivo=1", id)) no("Ci sono ancora piatti in questa categoria: prima spostali");
+      run("UPDATE piatti SET categoria_id=(SELECT id FROM categorie WHERE id<>? ORDER BY ordine,id LIMIT 1) WHERE categoria_id=?", id, id); run("DELETE FROM categorie WHERE id=?", id); return {};
+    },
     "piatto/salva"({ id, nome, prezzo, categoria, reparto }) {
       const a = [testo(nome, 40, "Nome"), intero(prezzo, 0, 100000, "Prezzo"), esiste("categorie", categoria, "Categoria"), reparto ? esiste("reparti", reparto, "Reparto") : null];
       id ? run("UPDATE piatti SET nome=?,prezzo=?,categoria_id=?,reparto_id=? WHERE id=?", ...a, id) : run("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES(?,?,?,?)", ...a); return {};
@@ -304,9 +384,9 @@ function crea(dir, opz = {}) {
     }
   };
   const problemi = () => qq("SELECT s.id,s.titolo,s.stato,s.errore,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id WHERE s.stato='errore' OR (s.stato='attesa' AND s.errore<>'') ORDER BY s.id");
-  const stato = () => ({
-    giorno: giornata(), impostazioni: imp(), cartella: dir, reparti: qq("SELECT * FROM reparti ORDER BY id"), categorie: qq("SELECT * FROM categorie ORDER BY ordine,id"),
-    piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq("SELECT id,numero,sala,x,y,w,h,CASE WHEN pren_giorno=? THEN pren_nome ELSE '' END prenotato FROM tavoli ORDER BY numero", giornata()),
+  const stato = () => (scadute(), {
+    giorno: giornata(), impostazioni: imp(), cartella: dir, reparti: qq("SELECT * FROM reparti ORDER BY id"), categorie: qq("SELECT * FROM categorie ORDER BY ordine,id").map(c => ({ ...c, fissa: FISSE.has(c.nome) })),
+    piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq(`SELECT id,numero,${ETI} etichetta,prima<>'' uniti,sala,x,y,w,h,CASE WHEN pren_giorno=? THEN pren_nome ELSE '' END prenotato FROM tavoli t WHERE attivo=1 AND unito_a IS NULL ORDER BY prima='',numero`, giornata()),
     ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id), ps = pagamenti(o.id), gia = pagato(o.id), k = conto(o.id); return { ...o, sconti: k.sconti, sconto: k.sconto, lordo: k.lordo, righe: rs.map(r => ({ ...r, tot: totRiga(r), pagate: pagate(ps, r.id) })), totale: k.totale, pagamenti: ps, pagato: gia, resta: k.totale - gia, daInviare: daInviare(rs).length }; }), problemi: problemi(), sito: sito.stato()
   });
   // Fino all'ultimo giorno importato valgono i conti di QuickConto, dal giorno dopo gli ordini di questo programma: mai entrambi.

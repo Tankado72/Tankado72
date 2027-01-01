@@ -72,6 +72,22 @@ ALTER TABLE tavoli ADD COLUMN pren_nome TEXT NOT NULL DEFAULT '';
 ALTER TABLE tavoli ADD COLUMN pren_giorno TEXT NOT NULL DEFAULT '';
 INSERT OR IGNORE INTO impostazioni VALUES('anteprima','tutto');
 PRAGMA user_version=7;`;
+// v8: categoria Contorni, tavoli modificabili e tavolate. Il conto chiuso conserva il numero che il tavolo aveva quella sera.
+const SCHEMA8 = `
+ALTER TABLE ordini ADD COLUMN tavolo_n TEXT;
+UPDATE ordini SET tavolo_n=(SELECT CAST(numero AS TEXT) FROM tavoli t WHERE t.id=tavolo_id) WHERE stato IN('chiuso','annullato');
+ALTER TABLE tavoli ADD COLUMN attivo INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tavoli ADD COLUMN unito_a INTEGER;
+ALTER TABLE tavoli ADD COLUMN unito_giorno TEXT NOT NULL DEFAULT '';
+ALTER TABLE tavoli ADD COLUMN prima TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO impostazioni VALUES('ultimo_numero','');
+PRAGMA user_version=8;`;
+function contorni(db) {
+  if (db.prepare("SELECT 1 FROM categorie WHERE nome='Contorni' COLLATE NOCASE").get()) return;
+  const s = db.prepare("SELECT ordine FROM categorie WHERE nome='Secondi'").get()?.ordine ?? 98, r = db.prepare("SELECT id FROM reparti ORDER BY nome='Cucina' DESC,id LIMIT 1").get().id;
+  db.prepare("UPDATE categorie SET ordine=ordine+1 WHERE ordine>?").run(s);
+  db.prepare("INSERT INTO categorie(nome,colore,reparto_id,ordine) VALUES('Contorni','#6b8e23',?,?)").run(r, s + 1);
+}
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -91,6 +107,7 @@ function apri(dir) {
   if (v() === 4) tx(db, () => { db.exec(SCHEMA5); menuFissi(db); });
   if (v() === 5) tx(db, () => { menuGrigliata(db); db.exec("PRAGMA user_version=6"); });
   if (v() === 6) tx(db, () => db.exec(SCHEMA7));
+  if (v() === 7) tx(db, () => { contorni(db); db.exec(SCHEMA8); });
   return db;
 }
 function tx(db, f) {
