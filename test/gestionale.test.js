@@ -149,7 +149,7 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN nome; ALTER TABLE tavoli DROP COLUMN pren_nome; ALTER TABLE tavoli DROP COLUMN pren_giorno; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
 });
 test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
@@ -209,4 +209,28 @@ test("chiusura del giorno: tutto o niente, riepilogo e conti rivedibili", async 
   st = await get("stato"); A.equal(st.ordini.length, 3, "nessuna chiusura a meta'");
   const x = await si("giornata/chiudi", { scelte: { [a]: "Carta", [b]: "Contanti", [c]: "annulla" }, attesi }); A.equal(st.ordini.length, 0); A.deepEqual(x.riepilogo.metodi, { Contanti: 900, Carta: 900 }); A.equal(x.riepilogo.annullati.n, 1); A.match(JSON.stringify(x.stampe.at(-1).contenuto), /TOTALE EUR 18,00/);
   const g = await get("giornata?giorno=" + st.giorno); A.deepEqual(g.chiusi.map(o => o.stato), ["chiuso", "chiuso", "annullato"]); A.equal(g.chiusi[0].righe.length, 2); await si("giornata/chiudi", {});
+});
+test("anteprima: mostra i fogli esatti e non cambia nulla; invio senza stampa", async () => {
+  finta = await stampanteFinta(); await collega(finta.address().port);
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 2, prenotazione: "Famiglia Finta" })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Praga"), uscita: 1 });
+  const a = await si("ordine/invia", { ordine: id, anteprima: true }); A.match(JSON.stringify(a.anteprima), /Famiglia Finta.*PRAGA/); A.equal(o(id).daInviare, 1); A.equal((await get("stampe")).length, 0);
+  await si("ordine/preconto", { ordine: id, anteprima: true }); A.equal(o(id).stato, "aperto"); await new Promise(r => setTimeout(r, 150)); A.equal(fogli.length, 0);
+  A.equal((await si("ordine/invia", { ordine: id, senzaStampa: true })).stampe, undefined); A.equal(o(id).daInviare, 0); A.equal((await get("stampe"))[0].stato, "archiviata"); A.equal((await get("problemi")).length, 0);
+  const [p] = (await si("ordine/preconto", { ordine: id })).stampe; await finche(() => fogli.length === 1); A.match(fogli[0], /Famiglia Finta/); A.ok(p.id);
+});
+test("prenotazione sul tavolo libero: passa all'ordine e vale solo per la serata", async () => {
+  const t = st.tavoli[0].id, pren = () => st.tavoli.find(x => x.id === t).prenotato; await si("tavolo/prenota", { id: t, nome: "Rossi" }); A.equal(pren(), "Rossi");
+  app.db.prepare("UPDATE tavoli SET pren_giorno='2020-01-01' WHERE id=?").run(t); st = await get("stato"); A.equal(pren(), ""); await si("tavolo/prenota", { id: t, nome: "Rossi" });
+  const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: t, coperti: 2, prenotazione: "Rossi" })).ordine; A.equal(o(id).nome, "Rossi"); A.equal(pren(), ""); A.equal((await post("tavolo/prenota", { id: t, nome: "X" })).http, 400);
+  await si("ordine/nome", { ordine: id, nome: "" }); A.equal(o(id).nome, "");
+});
+test("asporto dall'elenco clienti: stesso cliente, telefono aggiunto se mancava", async () => {
+  app.db.exec("INSERT INTO clienti(id,nome) VALUES(50,'Prova Elenco')"); const id = (await si("ordine/nuovo", { tipo: "asporto", ora: "20:00", cliente: 50, tel: "3330000009" })).ordine; A.equal(o(id).cliente, "Prova Elenco"); A.equal(o(id).tel, "3330000009");
+  await si("ordine/nuovo", { tipo: "asporto", ora: "20:00", cliente: 50, tel: "" }); const c = await get("clienti"); A.equal(c.length, 1); A.equal(c[0].tel, "3330000009"); A.equal((await post("ordine/nuovo", { tipo: "asporto", ora: "20:00", cliente: 99, tel: "" })).http, 400);
+});
+test("statistiche: categorie e piatti per data, anche da QuickConto", async () => {
+  await importa(backupFinto([{ IDCONTO: "1", DATADOC: "10/05/2025", ORADOC: "2000", TIPODOC: "PC", COPERTI: "2", TOTALE: "14.00", ARTI01: art("06", "##COPERTO##".slice(0, 11), "COPERTO", "4.00", "2.0"), ARTI02: art("01", "P", "MARGHERITA", "10.00", "2.0") }, { IDCONTO: "2", DATADOC: "11/05/2025", ORADOC: "2000", TIPODOC: "PC", TOTALE: "5.00", ARTI01: art("01", "P", "MARGHERITA", "5.00", "1.0") }]));
+  const id = (await si("ordine/nuovo", { tipo: "banco" })).ordine; for (const n of ["Margherita", "Fanta"]) await si("riga/aggiungi", { ordine: id, piatto: piatto(n) }); await si("ordine/incassa", { ordine: id, pagamento: "Carta", atteso: 750 });
+  const x = await get("statistiche?da=2025-05-01&a=2025-05-31&date=1"); A.deepEqual(x.categorie, [{ k: "Pizze", n: 3, tot: 1500 }]); A.equal(x.totale.tot, 1900); A.deepEqual(x.date.map(r => [r.g, r.k, r.n, r.tot]), [["2025-05-11", "Margherita", 1, 500], ["2025-05-10", "Margherita", 2, 1000]]);
+  const y = await get(`statistiche?da=${st.giorno}&a=${st.giorno}&date=1`); A.deepEqual(y.date.map(r => [r.g, r.k, r.cat]), [[st.giorno, "Margherita", "Pizze"], [st.giorno, "Fanta", "Bevande"]]); A.equal((await get("statistiche?da=2025-05-01&a=2025-05-31")).date, undefined);
 });

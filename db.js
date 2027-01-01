@@ -65,6 +65,13 @@ function menuGrigliata(db) {
   if (g) db.prepare("UPDATE piatti SET prezzo=2800,reparto_id=COALESCE(reparto_id,(SELECT reparto_id FROM categorie WHERE id=categoria_id)),categoria_id=? WHERE id=?").run(cat, g.id);
   else db.prepare("INSERT INTO piatti(nome,prezzo,categoria_id,reparto_id) VALUES('Menù grigliata',2800,?,?)").run(cat, brace);
 }
+// v7: nome della prenotazione (sul tavolo per la serata, poi sull'ordine) e anteprima di stampa
+const SCHEMA7 = `
+ALTER TABLE ordini ADD COLUMN nome TEXT NOT NULL DEFAULT '';
+ALTER TABLE tavoli ADD COLUMN pren_nome TEXT NOT NULL DEFAULT '';
+ALTER TABLE tavoli ADD COLUMN pren_giorno TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO impostazioni VALUES('anteprima','tutto');
+PRAGMA user_version=7;`;
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -83,6 +90,7 @@ function apri(dir) {
   if (v() === 3) tx(db, () => db.exec(SCHEMA4));
   if (v() === 4) tx(db, () => { db.exec(SCHEMA5); menuFissi(db); });
   if (v() === 5) tx(db, () => { menuGrigliata(db); db.exec("PRAGMA user_version=6"); });
+  if (v() === 6) tx(db, () => db.exec(SCHEMA7));
   return db;
 }
 function tx(db, f) {

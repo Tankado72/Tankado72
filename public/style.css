@@ -100,3 +100,12 @@ a.btn{display:flex;align-items:center;justify-content:center;text-align:center;t
 .sconto{display:flex}.sconto span{margin-left:auto}
 .lib{border-style:dashed}
 .f3{display:grid;grid-template-columns:1fr 1fr 2fr;gap:10px}
+.pren{background:#cfd8e6}
+.tav small{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.prenr{display:flex;gap:8px;align-items:end;margin-bottom:12px}.prenr label{flex:1}
+.nomet{align-self:flex-start;min-height:34px;padding:4px 10px;font-size:14px}
+.ante{max-height:58vh;overflow:auto}.vera{width:calc(48ch + 20px);font-size:13px}.vera b{font-size:inherit}.vera .xl{font-size:26px;line-height:1.1}
+.cll{max-height:40vh;margin:8px 0}.cll button{display:flex;width:100%;justify-content:space-between;gap:12px;text-align:left;margin-bottom:6px}.cll span{color:var(--mut)}
+.scelto{background:var(--libero);padding:10px 12px;border-radius:8px}
+.bar select{width:auto}
+#dlg .g+label{display:block;margin-top:10px}

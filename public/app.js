@@ -1,6 +1,6 @@
 "use strict";
 let D; // dati dal server
-const S = { view: "sala", sala: null, cat: null, usc: 1, sel: null, senza: false, ord: null, mv: "menu", sposta: null, layout: false, cerca: "", da: null, a: null, extra: null };
+const S = { view: "sala", sala: null, cat: null, usc: 1, sel: null, senza: false, ord: null, mv: "menu", sposta: null, layout: false, cerca: "", da: null, a: null, extra: null, st: "riep", stc: "", stq: "" };
 const $ = q => document.querySelector(q);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const eur = c => ((c || 0) / 100).toFixed(2).replace(".", ",");
@@ -12,7 +12,7 @@ const riga = () => ord()?.righe.find(r => r.id === S.sel);
 const rep = id => D.reparti.find(r => r.id === id)?.nome || "-";
 const pizze = o => o.righe.filter(r => r.categoria === "Pizze").reduce((s, r) => s + r.qta, 0);
 const colore = o => o.stato === "conto" ? "conto" : o.stato === "pronto" && !o.daInviare ? "pronto" : o.righe.some(r => r.inviata) && !o.daInviare ? "inv" : "occ";
-const nome = o => o.tipo === "sala" ? "Tavolo " + o.tavolo : o.tipo === "asporto" ? `Asporto ${o.ora} - ${o.cliente}` : "Banco";
+const nome = o => o.tipo === "sala" ? "Tavolo " + o.tavolo + (o.nome ? " - " + o.nome : "") : o.tipo === "asporto" ? `Asporto ${o.ora} - ${o.cliente}` : "Banco";
 let tt;
 const toast = m => { const d = $("#dlg"); // con una finestra aperta il messaggio va dentro, altrimenti resta coperto
   if (d.open) { let e = d.querySelector(".err[role]"); if (!e) { e = document.createElement("p"); e.className = "err"; e.setAttribute("role", "alert"); d.append(e); } e.textContent = m; return; }
@@ -31,6 +31,18 @@ async function api(p, body = {}) {
 }
 const foglio = c => `<pre>${c.map(([t, g]) => g ? `<b>${esc(t)}</b>` : esc(/^-+$/.test(t) ? "-".repeat(32) : t.replace(/ {4,}/g, "   "))).join("\n")}</pre>`;
 const fogli = (t, ss) => dlg(`<h2>${esc(t)}</h2><div class="papers">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${foglio(s.contenuto)}</div>`).join("")}</div><button class="pri" data-a="chiudi">Chiudi</button>`);
+// Anteprima prima della stampa. "dopo" riceve true se il foglio e' partito, false se si e' rinunciato.
+async function stampa(azione, corpo, tipo, dopo) {
+  if (!["tutto", tipo].includes(D.impostazioni.anteprima)) { if ($("#dlg").open) chiudi(); await api(azione, corpo); if (dopo) dopo(true); return; }
+  const ss = (await api(azione, { ...corpo, anteprima: true })).anteprima; S.ant = { azione, corpo, dopo };
+  dlg(`<h2>Anteprima: ${ss.length === 1 ? esc(ss[0].titolo) : ss.length + " fogli"}</h2><div class="papers ante">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${s.configurata ? "" : ` <span class="err">stampante non configurata</span>`}<pre class="vera">${s.contenuto.map(([t, g]) => g ? `<b class="${g === 2 ? "xl" : ""}">${esc(t)}</b>` : esc(t)).join("\n")}</pre></div>`).join("")}</div>
+    <div class="g g2 big"><button data-a="antNo">Non stampare</button><button class="pri" data-a="antStampa" autofocus>Stampa</button></div>${azione === "ordine/invia" ? `<p class="mut">"Non stampare" torna all'ordine: i piatti restano da inviare. Se i reparti sanno già tutto: <button data-a="antSenza">Segna inviata senza stampare</button></p>` : ""}`);
+}
+// Asporto: cliente dall'elenco oppure nuovo.
+const clTrovati = () => { const q = ($("#aspc")?.value || "").trim(), l = S.asp.clienti; return `<div class="alto cll">${l.slice(0, 40).map(c => `<button type="button" data-a="aspScegli" data-v="${c.id}"><b>${esc(c.nome)}</b><span>${esc(c.tel) || "senza telefono"}</span></button>`).join("")}</div>${l.length > 40 ? `<p class="mut">Altri ${l.length - 40}: scrivi qualche lettera in più.</p>` : l.length ? "" : `<p class="mut">Nessun cliente trovato${q ? ` con "${esc(q)}"` : ""}.</p>`}`; };
+function dAsporto() { dlg(`<h2>Asporto alle ${S.asp.ora}</h2><div class="g g2"><button class="on" data-a="aspLista">Dall'elenco clienti</button><button data-a="aspNuovo">Nuovo cliente</button></div><label>Cerca per nome o telefono<input id="aspc" type="search" autocomplete="off" autofocus></label><div id="asptr">${clTrovati()}</div><button data-a="chiudi">Annulla</button>`); if (S.asp.cerca) cercaAsporto(""); $("#aspc").focus(); }
+function dAspNuovo(q) { const tel = /^[+\d][\d ]{3,}$/.test(q); dlg(`<h2>Asporto alle ${S.asp.ora}</h2><div class="g g2"><button data-a="aspLista">Dall'elenco clienti</button><button class="on" data-a="aspNuovo">Nuovo cliente</button></div><form data-f="asporto"><label>Nome<input name="nome" required maxlength="40" autofocus autocomplete="off" value="${tel ? "" : esc(q)}"></label><label>Cognome (facoltativo)<input name="cognome" maxlength="40" autocomplete="off"></label><label>Telefono (facoltativo)<input name="tel" type="tel" maxlength="20" autocomplete="off" value="${tel ? esc(q) : ""}"></label>${btn2("Salva cliente e prendi ordine")}</form>`); $("#dlg [name=nome]").focus(); }
+async function cercaAsporto(q) { const a = S.asp; a.cerca = q; const l = await leggi("clienti?cerca=" + encodeURIComponent(q.trim())); if (S.asp === a && a.cerca === q) { a.clienti = l; if ($("#asptr")) $("#asptr").innerHTML = clTrovati(); } }
 const apriOrdine = id => { Object.assign(S, { ord: id, sel: null, usc: 1, senza: false, cat: D.categorie[0].id, mv: "menu" }); };
 const opz = (xs, v) => xs.map(x => `<option value="${x.id}" ${x.id === v ? "selected" : ""}>${esc(x.nome)}</option>`).join("");
 const btn2 = t => `<div class="g g2"><button type="button" data-a="chiudi">Annulla</button><button class="pri">${t}</button></div>`;
@@ -66,9 +78,9 @@ const VISTE = {
   sala() {
     const sale = [...new Set(D.tavoli.map(t => t.sala))], di = t => D.ordini.find(o => o.tavolo_id === t.id); S.sala ??= sale[0];
     return `<div class="bar">${sale.map(s => { const ts = D.tavoli.filter(t => t.sala === s); return `<button data-a="cambiaSala" data-v="${esc(s)}" class="${S.sala === s ? "on" : ""}">${esc(s)} ${ts.filter(di).length}/${ts.length}</button>`; }).join("")}
-    ${key("libero", "Libero")}${key("occ", "Da inviare")}${key("inv", "Comanda inviata")}${key("conto", "Chiesto conto")}
+    ${key("libero", "Libero")}${key("pren", "Prenotato")}${key("occ", "Da inviare")}${key("inv", "Comanda inviata")}${key("conto", "Chiesto conto")}
     ${S.sposta ? `<b class="push">Tocca il tavolo libero di destinazione</b><button data-a="nonSpostare">Annulla</button>` : `<button class="push ${S.layout ? "on" : ""}" data-a="layout">${S.layout ? "Fine: blocca i tavoli" : "Disponi i tavoli"}</button>`}</div>
-    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : "libero"}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.numero}"><b>${t.numero}</b>${o ? `<small>${o.coperti} cop. ${eur(o.totale)}</small>` : ""}</button>`; }).join("")}</div></div>`;
+    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : t.prenotato ? "pren" : "libero"}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.numero}"><b>${t.numero}</b>${o ? `${o.nome ? `<small>${esc(o.nome)}</small>` : ""}<small>${o.coperti} cop. ${eur(o.totale)}</small>` : t.prenotato ? `<small>${esc(t.prenotato)}</small>` : ""}</button>`; }).join("")}</div></div>`;
   },
   asporto() {
     const as = D.ordini.filter(o => o.tipo === "asporto"), i = D.impostazioni, m = h => +h.slice(0, 2) * 60 + +h.slice(3), sl = new Set(as.map(o => o.ora)), n = as.reduce((s, o) => s + pizze(o), 0);
@@ -81,9 +93,9 @@ const VISTE = {
   giornata() {
     const x = S.extra; if (!x?.riepilogo) return ""; const r = x.riepilogo, oggi = r.giorno === D.giorno, T = { sala: "Sala", asporto: "Asporto", banco: "Banco" }, ap = oggi ? D.ordini.length : r.aperti;
     return `<div class="bar"><label>Giorno <input type="date" data-c="giorno" value="${r.giorno}" max="${D.giorno}"></label>${oggi ? "" : `<button data-a="oggi">Torna a oggi</button>`}<button data-a="stampaGiornata">Stampa riepilogo</button>${oggi ? `<button class="pri push" data-a="chiusura">Chiusura del giorno</button>` : ""}</div>
-    <div class="tiles"><div>Incasso<b>${eurM(r.tot)} €</b></div><div>Contanti<b>${eurM(r.metodi.Contanti)} €</b></div><div>Carta<b>${eurM(r.metodi.Carta)} €</b></div><div>Conti chiusi<b>${r.n}</b></div><div>Ancora aperti<b>${ap}</b></div><div>Sconti già tolti<b>${eurM(r.sconti)} €</b></div><div>Annullati<b>${r.annullati.n}</b></div></div>
-    ${x.chiusi.length ? tab([["N.", 1], ["Ora", 0], ["Ordine", 0], ["Pagamento", 0], ["Totale €", 1], ["", 1]], x.chiusi.map(o => [o.numero, (o.chiuso || "").slice(11, 16), esc(nome(o)), o.stato === "annullato" ? `<span class="err">Annullato</span>` : esc(o.pagamento), eur(o.totale), `<button data-a="vediConto" data-v="c${o.id}">Vedi</button>`])) : x.storici.length ? "" : `<p class="mut">Nessun conto chiuso in questa giornata.</p>`}
-    ${x.storici.length ? `<h2>Conti di QuickConto: ${x.storici.length}, ${eurM(x.storici.reduce((s, o) => s + o.totale, 0))} €</h2>${tab([["Ora", 0], ["Ordine", 0], ["Coperti", 1], ["Totale €", 1], ["", 1]], x.storici.map(o => [o.ora || "-", T[o.tipo], o.coperti || "-", eur(o.totale), `<button data-a="vediConto" data-v="s${o.id}">Vedi</button>`]))}` : ""}`;
+    <div class="tiles"><div>Incasso<b>${eurM(r.tot)} €</b></div><div>Contanti<b>${eurM(r.metodi.Contanti)} €</b></div><div>Carta<b>${eurM(r.metodi.Carta)} €</b></div><div>Conti chiusi<b>${r.n}</b></div><div>Coperti<b>${r.cop}</b></div><div>Ancora aperti<b>${ap}</b></div><div>Sconti già tolti<b>${eurM(r.sconti)} €</b></div><div>Annullati<b>${r.annullati.n}</b></div></div>
+    ${x.chiusi.length ? tab([["N.", 1], ["Ora", 0], ["Ordine", 0], ["Coperti", 1], ["Pagamento", 0], ["Totale €", 1], ["", 1]], x.chiusi.map(o => [o.numero, (o.chiuso || "").slice(11, 16), esc(nome(o)), o.coperti || "-", o.stato === "annullato" ? `<span class="err">Annullato</span>` : esc(o.pagamento), eur(o.totale), `<button data-a="vediConto" data-v="c${o.id}">Vedi</button>`])) : x.storici.length ? "" : `<p class="mut">Nessun conto chiuso in questa giornata.</p>`}
+    ${x.storici.length ? `<h2>Conti di QuickConto: ${x.storici.length}, ${x.storici.reduce((s, o) => s + o.coperti, 0)} coperti, ${eurM(x.storici.reduce((s, o) => s + o.totale, 0))} €</h2>${tab([["Ora", 0], ["Ordine", 0], ["Coperti", 1], ["Totale €", 1], ["", 1]], x.storici.map(o => [o.ora || "-", T[o.tipo], o.coperti || "-", eur(o.totale), `<button data-a="vediConto" data-v="s${o.id}">Vedi</button>`]))}` : ""}`;
   },
   stat() {
     const x = S.extra, N = { sala: "Sala", asporto: "Asporto", banco: "Banco" }; if (!x?.totale) return "";
@@ -91,7 +103,8 @@ const VISTE = {
     return `<div class="bar"><button data-a="periodo" data-v="0">Oggi</button><button data-a="periodo" data-v="1">Ieri</button><button data-a="periodo" data-v="7">Ultimi 7 giorni</button><button data-a="periodo" data-v="m">Mese</button><button data-a="periodo" data-v="y">Anno</button><button data-a="periodo" data-v="t">Tutto</button><label>Dal <input type="date" data-c="da" value="${S.da}"></label><label>al <input type="date" data-c="a" value="${S.a}"></label></div>
     <div class="tiles"><div>Incasso<b>${eurM(t.tot)} €</b></div><div>Conti chiusi<b>${t.n}</b></div><div>Coperti<b>${t.cop}</b></div><div>Media per coperto<b>${t.cop ? eurM(t.sala / t.cop) + " €" : "-"}</b></div><div>Ordini annullati<b>${x.annullati.n}</b></div>${x.sconti ? `<div>Sconti già tolti<b>${eurM(x.sconti)} €</b></div>` : ""}</div>
     ${x.fino && S.da <= x.fino ? `<p class="mut">Fino al ${dataIt(x.fino)} i dati vengono da QuickConto; dal giorno dopo da questo programma. Gli ordini annullati e i pagamenti di QuickConto non sono disponibili.</p>` : ""}
-    ${t.n ? `<div class="stat2"><div><h2>Canale</h2>${tab(T, r(x.canali, k => N[k]))}<h2>Pagamento</h2>${tab(T, r(x.pagamenti, k => esc(k || "Non indicato (QuickConto)")))}<h2>Fascia oraria</h2>${tab(T, r(x.ore, k => k ? k + ":00" : "Non indicata"))}${x.anni.length ? `<h2>Anni</h2>${tab(T, r(x.anni, esc))}` : ""}<h2>${x.perMese ? "Mesi" : "Giorni"}</h2>${tab(T, r(x.giorni, dataIt))}</div>
+    <div class="bar">${[["riep", "Riepilogo"], ["cat", "Incassi per categoria"], ["date", "Piatti venduti per data"]].map(([k, n]) => `<button data-a="stTab" data-v="${k}" class="${S.st === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    ${S.st !== "riep" && t.n ? (S.st === "cat" ? vCategorie(x) : vDate(x)) : t.n ? `<div class="stat2"><div><h2>Canale</h2>${tab(T, r(x.canali, k => N[k]))}<h2>Pagamento</h2>${tab(T, r(x.pagamenti, k => esc(k || "Non indicato (QuickConto)")))}<h2>Fascia oraria</h2>${tab(T, r(x.ore, k => k ? k + ":00" : "Non indicata"))}${x.anni.length ? `<h2>Anni</h2>${tab(T, r(x.anni, esc))}` : ""}<h2>${x.perMese ? "Mesi" : "Giorni"}</h2>${tab(T, r(x.giorni, dataIt))}</div>
     <div><h2>Piatti${x.piatti.length > 100 ? ` (primi 100 di ${x.piatti.length})` : ""}</h2>${tab([["Piatto", 0], ["Categoria", 0], ["Venduti", 1], ["Incasso €", 1]], x.piatti.slice(0, 100).map(p => [esc(p.k), esc(p.cat), p.n, eurM(p.tot)]))}<h2>Varianti${x.varianti.length > 50 ? " (prime 50)" : ""}</h2>${tab([["Variante", 0], ["Volte", 1], ["Incasso €", 1]], x.varianti.slice(0, 50).map(p => [esc(p.k), p.n, eurM(p.tot)]))}</div></div>` : `<p class="mut">Nessun conto chiuso in questo periodo.</p>`}`;
   },
   piatti() {
@@ -107,12 +120,25 @@ const VISTE = {
   },
   imp() {
     const i = D.impostazioni;
-    return `<form data-f="imp"><div class="f2"><label>Intestazione del preconto<input name="intestazione" maxlength="24" required value="${esc(i.intestazione)}"></label><label>Coperto, euro (0 per non applicarlo)<input name="coperto" inputmode="decimal" required value="${eur(+i.coperto)}"></label><label>Asporto dalle<input name="asporto_da" type="time" required value="${i.asporto_da}"></label><label>Asporto fino alle<input name="asporto_a" type="time" required value="${i.asporto_a}"></label><label>Un orario ogni (minuti)<input name="asporto_passo" type="number" min="5" max="60" required value="${i.asporto_passo}"></label><label>Il preconto stampa in<select name="reparto_conto">${opz(D.reparti, +i.reparto_conto)}</select></label></div><button class="pri">Salva impostazioni</button></form>
+    return `<form data-f="imp"><div class="f2"><label>Intestazione del preconto<input name="intestazione" maxlength="24" required value="${esc(i.intestazione)}"></label><label>Coperto, euro (0 per non applicarlo)<input name="coperto" inputmode="decimal" required value="${eur(+i.coperto)}"></label><label>Asporto dalle<input name="asporto_da" type="time" required value="${i.asporto_da}"></label><label>Asporto fino alle<input name="asporto_a" type="time" required value="${i.asporto_a}"></label><label>Un orario ogni (minuti)<input name="asporto_passo" type="number" min="5" max="60" required value="${i.asporto_passo}"></label><label>Il preconto stampa in<select name="reparto_conto">${opz(D.reparti, +i.reparto_conto)}</select></label><label>Anteprima prima di stampare<select name="anteprima">${[["tutto", "Comande e preconti"], ["comande", "Solo comande"], ["preconto", "Solo preconti"], ["no", "Mai, stampa subito"]].map(([k, t]) => `<option value="${k}" ${i.anteprima === k ? "selected" : ""}>${t}</option>`).join("")}</select></label></div><button class="pri">Salva impostazioni</button></form>
     <h2>Dati e backup</h2><p>I dati sono in: <b>${esc(D.cartella)}</b><br>A ogni avvio viene fatta una copia nella sottocartella <b>backup</b>. Copiala spesso anche su una chiavetta: contiene dati dei clienti.</p><button data-a="backup">Fai un backup adesso</button>
     ${vSito(S.extra?.sito)}<h2>Conti e clienti di QuickConto</h2>${S.extra?.anni?.length ? `<p>Importate fino al <b>${dataIt(S.extra.fino)}</b>. Per quei giorni le statistiche usano solo QuickConto. Importando un backup più recente questi conti vengono sostituiti; i clienti si aggiungono, senza toccare quelli già presenti.</p>${tab([["Anno", 0], ["Conti", 1], ["Coperti", 1], ["Incasso €", 1]], S.extra.anni.map(y => [y.k, y.n, y.cop, eurM(y.tot)]))}` : `<p>Scegli il file ZIP creato dal pulsante Backup di QuickConto. Entrano i conti e l'elenco dei clienti.</p>`}
     <div class="bar"><label>Backup ZIP <input type="file" accept=".zip,.ZIP" data-c="importa"></label>${S.extra?.anni?.length ? `<button class="del" data-a="togliStorico">Togli i dati importati</button>` : ""}</div>`;
   }
 };
+const perc1 = (a, b) => b ? (a / b * 100).toFixed(1).replace(".", ",") + "%" : "-";
+function vCategorie(x) {
+  const s = x.categorie.reduce((s, c) => s + c.tot, 0), altro = x.totale.tot + x.sconti - s; // quello che resta e' il coperto: cosi' la somma torna sempre con l'incasso
+  return tab([["Categoria", 0], ["Pezzi", 1], ["Incasso €", 1], ["Quota", 1]], [...x.categorie.map(c => [esc(c.k), String(c.n).replace(".", ","), eurM(c.tot), perc1(c.tot, s + altro)]),
+    ...(altro ? [["Coperto e altre voci", "", eurM(altro), perc1(altro, s + altro)]] : []), ...(x.sconti ? [["Sconti", "", "−" + eurM(x.sconti), ""]] : []), ["<b>Totale incassato</b>", "", `<b>${eurM(x.totale.tot)}</b>`, ""]]);
+}
+function vDate(x) {
+  const q = (S.stq || "").trim().toLowerCase(), cc = [...new Set((x.date || []).map(r => r.cat || ""))].sort(), l = (x.date || []).filter(r => (!S.stc || r.cat === S.stc) && (!q || r.k.toLowerCase().includes(q)));
+  const MAX = 3000, per = Map.groupBy(l.slice(0, MAX), r => r.g);
+  return `<div class="bar"><select data-c="stc" aria-label="Categoria"><option value="">Tutte le categorie</option>${cc.filter(Boolean).map(c => `<option ${c === S.stc ? "selected" : ""}>${esc(c)}</option>`).join("")}</select><input type="search" data-c="stq" placeholder="Cerca un piatto" aria-label="Cerca un piatto" value="${esc(S.stq)}"><b class="push">${eurM(l.reduce((s, r) => s + r.tot, 0))} €, ${String(Math.round(l.reduce((s, r) => s + r.n, 0) * 10) / 10).replace(".", ",")} pezzi</b></div>
+  ${x.perMese ? `<p class="mut">Periodo lungo: le vendite sono raggruppate per mese. Per vederle giorno per giorno scegli al massimo due mesi.</p>` : ""}${l.length > MAX ? `<p class="mut">Troppi dati: mostro solo i più recenti. Scegli una categoria o un piatto.</p>` : ""}
+  ${l.length ? [...per].map(([g, rr]) => `<h2>${dataIt(g)}: ${String(Math.round(rr.reduce((s, r) => s + r.n, 0) * 10) / 10).replace(".", ",")} pezzi, ${eurM(rr.reduce((s, r) => s + r.tot, 0))} €</h2>${tab([["Piatto", 0], ["Categoria", 0], ["Venduti", 1], ["Incasso €", 1]], rr.map(r => [esc(r.k), esc(r.cat), String(r.n).replace(".", ","), eurM(r.tot)]))}`).join("") : `<p class="mut">Nessun piatto venduto con questi filtri.</p>`}`;
+}
 function vSito(x) {
   if (!x) return "";
   return `<h2>Collegamento al sito</h2>${!x.attivo ? `<p>Porta qui i piatti e gli ordini da asporto del sito. Le istruzioni sono nel file LEGGIMI.</p>` : `<p>${x.errore ? `<span class="err">${esc(x.errore)}</span>` : x.collegato ? "Attivo" : "Il sito risponde: ora controlla l'abbinamento dei piatti"}${x.ultimo ? `. Ultimo aggiornamento alle ${x.ultimo}` : ""}.</p>`}
@@ -126,7 +152,7 @@ const testoSconto = s => esc(s.nome) + (s.tipo === "%" ? " " + perc(s.valore) : 
 function dCassa() {
   const o = ord(), bl = o.pagato ? "disabled" : "";
   dlg(`<h2>Cassa, ${esc(nome(o))}</h2><div class="sconto">Totale pieno<span>${eur(o.lordo)} €</span></div>
-    ${o.sconti.map((s, i) => `<div class="bar">${testoSconto(s)}: −${eur(s.importo)} €<button class="del push" data-a="togliSconto" data-v="${i}" ${bl}>Togli</button></div>`).join("")}
+    ${o.sconti.map((s, i) => `<div class="bar">${testoSconto(s)}: −${eur(s.importo)} €<button class="del push" data-a="togliSconto" data-v="${i}" ${bl}>Togli questo sconto</button></div>`).join("")}
     <div class="tot">Totale<span>${eur(o.totale)} €</span></div>${o.pagato ? `<p class="notac">Una parte è già pagata: per cambiare gli sconti storna prima i pagamenti da Dividi conto.</p>` : ""}
     <form data-f="sconto"><div class="f3"><label>Sconto<input name="valore" inputmode="decimal" required autocomplete="off" ${bl}></label><label>In<select name="tipo" ${bl}><option value="%">percentuale</option><option value="€">euro</option></select></label><label>Descrizione (facoltativa)<input name="nome" maxlength="30" placeholder="es. Promo lunedì" autocomplete="off" ${bl}></label></div><button class="pri" ${bl}>Applica sconto</button></form><br>
     <div class="g g3 big"><button data-a="cassaPreconto">Invia preconto</button><button data-a="incassa">Incassa</button><button data-a="chiudi">Chiudi e continua</button></div>`);
@@ -141,6 +167,7 @@ function vOrdine() {
   <div class="vars"><div class="bar"><button data-a="con" class="${S.senza ? "" : "on"}">+ Con</button><button data-a="senza" class="${S.senza ? "on" : ""}">− Senza</button>${ev.map(v => `<button data-a="var" data-v="${v.id}" ${dis(mod && l.categoria === "Pizze")}>${esc(v.nome)} +${eur(v.prezzo)}</button>`).join("")}<button data-a="nota" ${dis(mod)}>Nota</button><span class="mut">${l ? "su: " + esc(l.nome) : "Tocca una riga per modificarla"}</span></div>
   <div class="vg">${D.varianti.filter(v => !v.evidenza).map(v => `<button data-a="var" data-v="${v.id}">${esc(v.nome)}</button>`).join("")}</div></div></div>
   <section class="tk"><div class="bar" style="margin:0;flex-wrap:nowrap"><button data-a="indietro">Indietro</button><h2 style="margin:0">${esc(nome(o))}</h2></div>
+  ${o.tipo === "sala" ? `<button class="nomet" data-a="nomeTavolo">${o.nome ? "Cambia nome prenotazione" : "+ Nome prenotazione"}</button>` : ""}
   ${o.note ? `<p class="notac"><b>Nota del cliente:</b> ${esc(o.note)}</p>` : ""}
   ${o.tipo === "sala" ? `<div class="g g6">${[1, 2, 3, 4, 5, 6].map(u => `<button data-a="usc" data-v="${u}" class="${S.usc === u ? "on" : ""}" aria-label="Uscita ${u}">${u}ª</button>`).join("")}</div>` : ""}
   <div class="rows">${us.map(u => (o.tipo === "sala" && u ? `<div class="usc">Uscita ${u}</div>` : "") + o.righe.filter(r => r.uscita === u).map(r => `<button class="r ${r.id === S.sel ? "sel" : ""}" data-a="sel" data-v="${r.id}"><span class="a"><b>${r.qta}</b><span>${esc(r.nome)}${r.inviata && r.reparto_id ? " ✓" : ""}${r.pagate ? ` (${r.pagate === r.qta ? "pagato" : r.pagate + " pagati"})` : ""}</span><span>${eur(r.tot)}</span></span>${r.varianti.map(v => `<small>${esc(v.t)}${v.p ? " " + eur(v.p) : ""}</small>`).join("")}</button>`).join("")).join("") || `<p class="mut" style="padding:10px">Tocca un piatto per aggiungerlo.</p>`}</div>
@@ -151,7 +178,7 @@ function vOrdine() {
 }
 async function carica() {
   const v = S.view;
-  if (v === "stat") { S.da ??= D.giorno; S.a ??= D.giorno; S.extra = await leggi(`statistiche?da=${S.da}&a=${S.a}`); }
+  if (v === "stat") { S.da ??= D.giorno; S.a ??= D.giorno; S.extra = await leggi(`statistiche?da=${S.da}&a=${S.a}${S.st === "date" ? "&date=1" : ""}`); }
   else if (v === "giornata") S.extra = await leggi("giornata?giorno=" + (S.gg || D.giorno));
   else if (v === "clienti") S.extra = await leggi("clienti?cerca=" + encodeURIComponent(S.cerca));
   else if (v === "imp") S.extra = { ...await leggi("storico"), sito: await leggi("sito") };
@@ -167,24 +194,34 @@ const A = {
     const o = D.ordini.find(o => o.tavolo_id === +v);
     if (S.sposta) { await api("ordine/sposta", { ordine: S.sposta, tavolo: +v }); S.sposta = null; return toast("Tavolo spostato"); }
     if (o) return apriOrdine(o.id);
-    dlg(`<h2>Tavolo ${D.tavoli.find(t => t.id === +v).numero}: quanti coperti?</h2><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>`);
+    dlg(`<h2>Tavolo ${D.tavoli.find(t => t.id === +v).numero}: quanti coperti?</h2><div class="prenr"><label>Nome della prenotazione (facoltativo)<input id="pren" maxlength="30" autocomplete="off" value="${esc(D.tavoli.find(t => t.id === +v).prenotato)}"></label><button data-a="prenota" data-v="${v}">Salva nome e lascia libero</button></div><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>`);
   },
-  async coperti(v) { const [t, c] = v.split(":").map(Number); const r = await api("ordine/nuovo", { tipo: "sala", tavolo: t, coperti: c }); chiudi(); apriOrdine(r.ordine); },
-  async nuovoAsporto(v) { const c = await leggi("clienti"); dlg(`<h2>Asporto alle ${v}</h2><form data-f="asporto"><input type="hidden" name="ora" value="${v}"><label>Nome cliente<input name="nome" required maxlength="40" autofocus autocomplete="off" list="cl"></label><datalist id="cl">${c.map(x => `<option value="${esc(x.nome)}">${esc(x.tel)}</option>`).join("")}</datalist><label>Telefono (facoltativo)<input name="tel" type="tel" maxlength="20" autocomplete="off"></label>${btn2("Prendi ordine")}</form>`); },
+  async coperti(v) { const [t, c] = v.split(":").map(Number), r = await api("ordine/nuovo", { tipo: "sala", tavolo: t, coperti: c, prenotazione: $("#pren").value }); chiudi(); apriOrdine(r.ordine); },
+  async prenota(v) { const n = $("#pren").value.trim(); await api("tavolo/prenota", { id: +v, nome: n }); chiudi(); toast(n ? "Tavolo prenotato: " + n : "Prenotazione tolta"); },
+  nomeTavolo() { dlg(`<h2>Nome della prenotazione</h2><form data-f="nomeTavolo"><label>Nome (vuoto per toglierlo)<input name="nome" maxlength="30" autofocus autocomplete="off" value="${esc(ord().nome)}"></label>${btn2("Salva nome")}</form>`); },
+  async nuovoAsporto(v) { S.asp = { ora: v, clienti: await leggi("clienti") }; dAsporto(); },
+  aspLista: () => dAsporto(), aspNuovo: () => dAspNuovo($("#aspc")?.value.trim() || ""),
+  aspScegli(v) {
+    const c = S.asp.clienti.find(c => c.id === +v);
+    dlg(`<h2>Asporto alle ${S.asp.ora}</h2><form data-f="asporto"><input type="hidden" name="cliente" value="${c.id}"><p class="scelto"><b>${esc(c.nome)}</b>${c.note ? `<br><span class="mut">${esc(c.note)}</span>` : ""}</p><label>Telefono${c.tel ? "" : " (manca: se lo scrivi resta salvato)"}<input name="tel" type="tel" maxlength="20" autocomplete="off" value="${esc(c.tel)}"></label><div class="g g3 big"><button type="button" data-a="chiudi">Annulla</button><button type="button" data-a="aspLista">Cambia cliente</button><button class="pri">Prendi ordine</button></div></form>`);
+  },
   async nuovoBanco() { apriOrdine((await api("ordine/nuovo", { tipo: "banco" })).ordine); },
   async piattoIn(v) { S.senza = false; await api("riga/aggiungi", { ordine: S.ord, piatto: +v, uscita: S.usc }); },
   var: v => conSel(r => api("riga/variante", { riga: r, variante: +v, senza: S.senza })),
   nota() { const n = riga()?.varianti.find(v => v.t.startsWith("* "))?.t.slice(2); dlg(`<h2>Nota per il reparto</h2><form data-f="nota"><label>Testo (vuoto per toglierla)<input name="testo" maxlength="60" autofocus autocomplete="off" value="${esc(n)}"></label>${btn2("Salva nota")}</form>`); },
   qta: v => conSel(r => api("riga/qta", { riga: r, delta: +v })), separa: () => conSel(r => api("riga/separa", { riga: r })),
   togli: () => conSel(async r => { await api("riga/togli", { riga: r }); S.sel = null; }),
-  async invia() { await api("ordine/invia", { ordine: S.ord }); S.sel = null; }, preconto: () => api("ordine/preconto", { ordine: S.ord }),
+  invia: () => stampa("ordine/invia", { ordine: S.ord }, "comande", ok => { if (ok) S.sel = null; }), preconto: () => stampa("ordine/preconto", { ordine: S.ord }, "preconto"),
   incassa() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) { return toast("Ci sono piatti non ancora inviati ai reparti"); } dlg(`<h2>Incassa ${eur(o.resta)} €</h2>${o.pagato ? `<p>Totale ${eur(o.totale)} €, già pagati ${eur(o.pagato)} €.</p>` : ""}<p>Ricorda lo scontrino sulla cassa Olivetti: il gestionale non lo emette.</p><div class="g g2 big"><button class="pri" data-a="pagato" data-v="Contanti">Contanti</button><button class="pri" data-a="pagato" data-v="Carta">Carta</button></div><br><button data-a="chiudi">Annulla</button>`); },
   async pagato(v) { const t = ord().resta; chiudi(); await api("ordine/incassa", { ordine: S.ord, pagamento: v, atteso: t }); S.ord = null; toast("Incassato " + eur(t) + " €"); },
   cassa: () => dCassa(),
   async togliSconto(v) { const l = scontiPuri(); l.splice(+v, 1); await api("ordine/sconti", { ordine: S.ord, sconti: l }); dCassa(); },
-  async cassaPreconto() { chiudi(); await api("ordine/preconto", { ordine: S.ord }); },
+  cassaPreconto: () => stampa("ordine/preconto", { ordine: S.ord }, "preconto", ok => { if (!ok) dCassa(); }),
+  async antStampa() { const a = S.ant; chiudi(); await api(a.azione, a.corpo); if (a.dopo) a.dopo(true); },
+  antNo() { const a = S.ant; chiudi(); if (a.dopo) a.dopo(false); },
+  async antSenza() { const a = S.ant; chiudi(); await api(a.azione, { ...a.corpo, senzaStampa: true }); S.sel = null; toast("Segnata come inviata, senza stampa: avvisa a voce i reparti"); },
   reinvia() { const o = ord(), rr = [...new Set(o.righe.filter(r => r.inviata && r.reparto_id).map(r => r.reparto_id))]; dlg(`<h2>Reinvia la comanda</h2><p>Esce un foglio con scritto RISTAMPA, solo con i piatti già inviati.</p><div class="g g3 big">${rr.map(r => `<button data-a="reinviaSi" data-v="${r}">${esc(rep(r))}</button>`).join("")}${rr.length > 1 ? `<button class="pri" data-a="reinviaSi" data-v="0">Tutti</button>` : ""}</div><br><button data-a="chiudi">Annulla</button>`); },
-  async reinviaSi(v) { chiudi(); await api("ordine/reinvia", { ordine: S.ord, reparto: +v || null }); },
+  reinviaSi(v) { chiudi(); return stampa("ordine/reinvia", { ordine: S.ord, reparto: +v || null }, "comande"); },
   modifica: () => conSel(() => { const r = riga(); dlg(`<h2>Modifica ${esc(r.nome)}</h2><form data-f="modifica"><label>Quantità<input name="qta" type="number" min="1" max="99" required value="${r.qta}"></label><label>Prezzo di un pezzo${r.varianti.some(v => v.p) ? ", varianti escluse" : ""}<input name="prezzo" inputmode="decimal" required value="${eur(r.prezzo)}"></label><p class="mut">Vale solo per questo ordine: il menu non cambia.${r.inviata && r.reparto_id ? " Se cambi la quantità, il reparto riceve un foglio con la differenza." : ""}</p>${btn2("Salva")}</form>`); }),
   libero() { dlg(`<h2>Piatto libero</h2><form data-f="libero"><label>Nome<input name="nome" required maxlength="40" autofocus autocomplete="off"></label><label>Prezzo in euro<input name="prezzo" inputmode="decimal" required autocomplete="off"></label><label>Categoria<select name="categoria">${opz(D.categorie, S.cat)}</select></label><p class="mut">Si stampa nel reparto della categoria. Non entra nel menu.</p>${btn2("Aggiungi all'ordine")}</form>`); },
   async oggi() { S.gg = null; await carica(); },
@@ -206,7 +243,7 @@ const A = {
   divN(v) { S.div.n = Math.min(99, Math.max(1, S.div.n + +v)); dDividi(); },
   divPiu(v) { const r = ord().righe.find(r => r.id === +v), q = S.div.sel[v] || 0; if (q < r.qta - r.pagate) S.div.sel[v] = q + 1; dDividi(); },
   divMeno(v) { if (S.div.sel[v] > 1) S.div.sel[v]--; else delete S.div.sel[v]; dDividi(); },
-  async divStampa() { const p = parteScelta(), r = await api("ordine/preconto", { ordine: S.ord, ...(p.righe ? { righe: p.righe } : { importo: p.importo }) }); if (r.stampe[0].configurata) toast("Foglio della parte inviato alla stampante"); },
+  divStampa() { const p = parteScelta(); return stampa("ordine/preconto", { ordine: S.ord, ...(p.righe ? { righe: p.righe } : { importo: p.importo }) }, "preconto", () => { if (!$("#dlg").open) dDividi(); }); },
   async divPaga(v) {
     const [m, resta, importo] = v.split("|"), p = parteScelta(), r = await api("ordine/paga", { ordine: S.ord, pagamento: m, ...p, importo: +importo, resta: +resta });
     if (r.finito) { chiudi(); S.ord = null; return toast("Conto diviso saldato"); }
@@ -216,6 +253,7 @@ const A = {
   async pronto() { await api("ordine/pronto", { ordine: S.ord }); S.ord = null; }, spostaTavolo() { S.sposta = S.ord; S.ord = null; S.view = "sala"; },
   annulla() { const o = ord(); dlg(`<h2>${o.tipo === "sala" ? "Annullare il tavolo?" : "Annullare l'ordine?"}</h2><p>${esc(nome(o))}, ${eur(o.totale)} €. I reparti ricevono un foglio di annullo.</p><div class="g g2"><button data-a="chiudi">No, torna all'ordine</button><button class="del" data-a="annullaSi">Annulla l'ordine</button></div>`); },
   async annullaSi() { chiudi(); await api("ordine/annulla", { ordine: S.ord }); S.ord = null; },
+  async stTab(v) { S.st = v; await carica(); },
   async periodo(v) { S.a = v === "1" ? menoGiorni(1) : D.giorno; S.da = v === "t" ? "2000-01-01" : v === "y" ? D.giorno.slice(0, 5) + "01-01" : v === "m" ? D.giorno.slice(0, 8) + "01" : v === "7" ? menoGiorni(6) : S.a; await carica(); },
   piatto(v) { const p = D.piatti.find(p => p.id === +v); dlg(`<h2>${p ? "Modifica piatto" : "Nuovo piatto"}</h2><form data-f="piatto"><input type="hidden" name="id" value="${p?.id ?? ""}"><label>Nome<input name="nome" required maxlength="40" value="${esc(p?.nome)}"></label><label>Prezzo in euro<input name="prezzo" required inputmode="decimal" value="${p ? eur(p.prezzo) : ""}"></label><label>Categoria<select name="categoria">${opz(D.categorie, p?.categoria_id)}</select></label><label>Stampa in<select name="reparto"><option value="">Come la categoria</option>${opz(D.reparti, p?.reparto_id)}</select></label>${btn2("Salva piatto")}</form>${p ? `<br><button class="del" data-a="togliPiatto" data-v="${p.id}">Togli dal menu</button>` : ""}`); },
   async togliPiatto(v) { await api("piatto/togli", { id: +v }); chiudi(); },
@@ -274,14 +312,18 @@ function dDividi() {
   const l = $("#dlg .alto"); if (l) l.scrollTop = su;
 }
 const F = {
-  async asporto(x) { const r = await api("ordine/nuovo", { tipo: "asporto", ...x }); chiudi(); apriOrdine(r.ordine); },
+  async asporto(x) {
+    const nome = [x.nome, x.cognome].map(s => (s || "").trim()).filter(Boolean).join(" ");
+    const r = await api("ordine/nuovo", { tipo: "asporto", ora: S.asp.ora, tel: x.tel, ...(x.cliente ? { cliente: +x.cliente } : { nome }) }); chiudi(); apriOrdine(r.ordine);
+  },
+  async nomeTavolo(x) { await api("ordine/nome", { ordine: S.ord, nome: x.nome }); chiudi(); },
   async sconto(x) { await api("ordine/sconti", { ordine: S.ord, sconti: [...scontiPuri(), { tipo: x.tipo, valore: cent(x.valore), nome: x.nome }] }); dCassa(); },
   async modifica(x) { await api("riga/modifica", { riga: S.sel, qta: +x.qta, prezzo: cent(x.prezzo) }); if (!$("#dlg .papers")) chiudi(); },
   async libero(x) { await api("riga/libera", { ordine: S.ord, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, uscita: S.usc }); chiudi(); },
   async chiusura(x) {
     const scelte = {}, attesi = {}; for (const [k, v] of Object.entries(x)) (k[0] === "s" ? scelte : attesi)[k.slice(1)] = k[0] === "s" ? v : +v;
     const r = (await api("giornata/chiudi", { scelte, attesi })).riepilogo; await carica();
-    dlg(`<h2>Giornata chiusa</h2><div class="tot">Incasso<span>${eurM(r.tot)} €</span></div><p>Contanti ${eurM(r.metodi.Contanti)} €, carta ${eurM(r.metodi.Carta)} €. Conti ${r.n}, annullati ${r.annullati.n}, sconti ${eurM(r.sconti)} €.</p><p class="mut">Il riepilogo si ristampa quando vuoi dalla pagina Giornata.</p><button class="pri" data-a="chiudi">Ho finito</button>`);
+    dlg(`<h2>Giornata chiusa</h2><div class="tot">Incasso<span>${eurM(r.tot)} €</span></div><p>Contanti ${eurM(r.metodi.Contanti)} €, carta ${eurM(r.metodi.Carta)} €. Conti ${r.n}, coperti ${r.cop}, annullati ${r.annullati.n}, sconti ${eurM(r.sconti)} €.</p><p class="mut">Il riepilogo si ristampa quando vuoi dalla pagina Giornata.</p><button class="pri" data-a="chiudi">Ho finito</button>`);
   },
   async nota(x) { await api("riga/nota", { riga: S.sel, testo: x.testo }); chiudi(); },
   async piatto(x) { await api("piatto/salva", { id: +x.id || null, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, reparto: +x.reparto || null }); chiudi(); },
@@ -297,6 +339,7 @@ const F = {
   async imp(x) { await api("impostazioni/salva", { ...x, coperto: cent(x.coperto), asporto_passo: +x.asporto_passo, reparto_conto: +x.reparto_conto }); toast("Impostazioni salvate"); }
 };
 const C = {
+  stc(v) { S.stc = v; }, stq(v) { S.stq = v; },
   async giorno(v) { if (v) { S.gg = v; await carica(); } },
   async da(v) { if (v) { S.da = v; await carica(); } }, async a(v) { if (v) { S.a = v; await carica(); } }, async cerca(v) { S.cerca = v; await carica(); },
   async importa(v, e) {
@@ -311,6 +354,7 @@ let catena = Promise.resolve();
 function passo(f) { catena = catena.then(async () => { try { await f(); } catch (e) { toast(e instanceof TypeError ? "Il gestionale non risponde: controlla la finestra nera" : e.message); if (e instanceof TypeError) console.error(e); } if (D) disegna(); }); return catena; }
 document.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (!b || b.disabled) return; $("#toast").textContent = ""; passo(() => A[b.dataset.a](b.dataset.v)); });
 document.addEventListener("submit", e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); passo(() => F[e.target.dataset.f](x)); });
+document.addEventListener("input", e => { if (e.target.id === "aspc") cercaAsporto(e.target.value).catch(() => {}); });
 document.addEventListener("change", e => { const k = e.target.dataset.c; if (k) passo(() => C[k](e.target.value, e.target)); });
 document.addEventListener("pointerdown", e => {
   const b = S.layout && e.target.closest(".tav"); if (!b) return; e.preventDefault(); b.setPointerCapture(e.pointerId);

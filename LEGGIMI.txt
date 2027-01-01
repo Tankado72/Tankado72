@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.6.1
+GESTIONALE RISTORANTE - versione base 0.7
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
@@ -19,6 +19,14 @@ Stanno in %LOCALAPPDATA%\GestionaleRistorante, fuori dalla cartella del programm
 A ogni avvio si crea una copia in "backup" (restano le ultime 60). Copiale anche su una chiavetta.
 Per ripristinare: chiudi il programma, elimina gestionale.db-wal e gestionale.db-shm se ci sono,
 sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
+
+ANTEPRIMA DI STAMPA
+Comande e preconti si vedono prima di stampare. "Non stampare" torna all'ordine e non cambia nulla.
+Per stampare subito: Impostazioni > Anteprima prima di stampare.
+
+PRENOTAZIONI
+Toccando un tavolo libero puoi scrivere il nome. "Salva nome e lascia libero" lo segna prenotato fino a fine serata.
+Il nome esce sulle comande e sul preconto.
 
 CASSA, MODIFICHE, CHIUSURA
 "Cassa" nell'ordine: sconti in percentuale o in euro, coperto compreso. Restano sul tavolo anche se chiudi la finestra.
