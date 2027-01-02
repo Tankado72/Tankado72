@@ -1,4 +1,4 @@
-GESTIONALE RISTORANTE - versione base 0.8
+GESTIONALE RISTORANTE - versione base 0.9
 
 AVVIO SU WINDOWS
 1. Estrai tutto lo zip in una cartella, per esempio C:\Gestionale (non aprirlo da dentro lo zip).
@@ -22,8 +22,9 @@ sostituisci gestionale.db con la copia scelta rinominata gestionale.db.
 
 TAVOLI E TAVOLATE
 Sala > "Modifica tavoli": trascina per spostare, trascina l'angolo per cambiare misura, tocca per numero, sala,
-girare o eliminare. "Nuovo tavolo" ne aggiunge uno.
+girare o eliminare. "Nuovo tavolo" ne aggiunge uno, "Linea o divisorio" disegna linee, divisori e zone con nome.
 Sala > "Unisci tavoli": tocca i tavoli e conferma. Se sono gia' aperti i conti diventano uno solo.
+La tavolata prende il numero piu' piccolo. I reparti che avevano un foglio con un altro numero ricevono un avviso.
 La tavolata si scioglie quando paga, a fine serata o con "Separa": il conto resta sul tavolo principale.
 
 CATEGORIE

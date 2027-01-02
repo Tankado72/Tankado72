@@ -13,11 +13,11 @@ function acapo(s, n) {
   out.push(s); return out;
 }
 const colonne = (a, b) => { a = ascii(a); return a.length + b.length + 1 > COL ? a.slice(0, COL - b.length - 1) + " " + b : a + " ".repeat(COL - a.length - b.length) + b; };
-// Riga: [testo, dimensione] con 0 normale, 1 alta e grassetto, 2 doppia
+// Riga: [testo, dimensione] con 0 normale, 1 alta e grassetto (piatti), 2 doppia, 3 alta ma piu' piccola e senza grassetto (varianti e note)
 function escpos(righe) {
   let s = "\x1b@";
-  for (const [t, g = 0] of righe) for (const r of acapo(ascii(t), g === 2 ? COL / 2 : COL)) s += `\x1d!${["\x00", "\x01", "\x11"][g]}\x1bE${g ? "\x01" : "\x00"}${r}\n`;
-  return Buffer.from(s + "\x1d!\x00\x1bE\x00\n\n\n\x1dVB\x00", "latin1");
+  for (const [t, g = 0] of righe) for (const r of acapo(ascii(t), g === 2 ? COL / 2 : COL)) s += `\x1bM${g === 3 ? "\x01" : "\x00"}\x1d!${["\x00", "\x01", "\x11", "\x01"][g]}\x1bE${g === 1 || g === 2 ? "\x01" : "\x00"}\x1bG${g === 1 ? "\x01" : "\x00"}${r}\n`;
+  return Buffer.from(s + "\x1bM\x00\x1d!\x00\x1bE\x00\x1bG\x00\n\n\n\x1dVB\x00", "latin1");
 }
 function viaRete(host, porta, buf) {
   return new Promise((ok, ko) => {

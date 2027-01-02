@@ -34,9 +34,9 @@ function crea(dir, opz = {}) {
     return { lordo, sconti, sconto: lordo - resto, totale: resto };
   }
   const daInviare = rs => rs.filter(r => r.reparto_id && !r.inviata);
-  // Una tavolata si chiama con tutti i suoi numeri: "10+11".
+  // Una tavolata prende il numero piu' piccolo; qui l'elenco completo, "10+11".
   const ETI = "(SELECT group_concat(n,'+') FROM (SELECT u.numero n FROM tavoli u WHERE u.id=t.id OR u.unito_a=t.id ORDER BY u.numero))";
-  const SEL = `SELECT o.*,COALESCE(o.tavolo_n,${ETI}) tavolo,(SELECT COUNT(*) FROM tavoli u WHERE u.unito_a=o.tavolo_id) uniti,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
+  const SEL = `SELECT o.*,COALESCE(o.tavolo_n,CAST(t.numero AS TEXT)) tavolo,COALESCE(o.uniti_n,CASE WHEN o.tavolo_n IS NULL AND t.prima<>'' THEN ${ETI} END) tavoli,(SELECT COUNT(*) FROM tavoli u WHERE u.unito_a=o.tavolo_id) uniti,c.nome cliente,c.tel FROM ordini o LEFT JOIN tavoli t ON t.id=o.tavolo_id LEFT JOIN clienti c ON c.id=o.cliente_id`;
   const ordine = id => q1(`${SEL} WHERE o.id=? AND o.${APERTI}`, id) ?? no("Ordine non trovato o già chiuso");
   const riga = id => { const r = q1("SELECT * FROM righe WHERE id=? AND annullata=0", id) ?? no("Riga non trovata"); r.varianti = JSON.parse(r.varianti); r.o = ordine(r.ordine_id); return r; };
   const modificabile = id => { const r = riga(id); if (!r.reparto_id) no("Prima scegli un piatto"); if (r.inviata) no("Riga già inviata: toglila e reinseriscila"); return r; };
@@ -70,10 +70,10 @@ function crea(dir, opz = {}) {
     return [...Map.groupBy(rs, r => r.reparto_id)].map(([rep, ls]) => {
       const nome = q1("SELECT nome FROM reparti WHERE id=?", rep).nome, c = [];
       if (tipo) c.push([`*** ${tipo} ***`, 2]);
-      c.push([nomeOrdine(o), 2], ...(o.nome ? [[o.nome, 1]] : []), [`Numero: ${o.numero}${o.coperti ? "   Coperti: " + o.coperti : ""}   Stampante: ${nome.toUpperCase()}`], SEP, [`Pezzi: ${ls.reduce((s, r) => s + r.qta, 0)}`], SEP);
+      c.push([nomeOrdine(o), 2], ...(o.nome ? [[o.nome, 1]] : []), [`Numero: ${o.numero}${o.coperti ? "   Coperti: " + o.coperti : ""}   Stampante: ${nome.toUpperCase()}`], ...(o.tavoli ? [["Tavoli uniti: " + o.tavoli]] : []), SEP, [`Pezzi: ${ls.reduce((s, r) => s + r.qta, 0)}`], SEP);
       for (const [u, us] of Map.groupBy(ls, r => r.uscita)) {
         if (o.tipo === "sala") c.push([`--- USCITA ${u} ---`]);
-        for (const r of us) c.push([`${r.qta} ${r.nome.toUpperCase()}`, 1], ...r.varianti.map(v => ["   " + v.t, 1]));
+        for (const r of us) c.push([`${r.qta} ${r.nome.toUpperCase()}`, 1], ...r.varianti.map(v => ["   " + v.t, 3]));
       }
       if (o.note && !annullo) c.push(SEP, ["NOTA DEL CLIENTE: " + o.note, 1]);
       if (!annullo) c.push(...altriReparti(o, rep));
@@ -121,7 +121,7 @@ function crea(dir, opz = {}) {
     run("UPDATE ordini SET stato='chiuso',pagamento=?,totale=?,sconto=?,chiuso=? WHERE id=?", m.size === 1 ? [...m][0] : "Misto", k.totale, k.sconto, adesso(), id);
     const t = fissaTavolo(id); if (t) separa(t); // pagato il conto, la tavolata si scioglie
   }
-  const fissaTavolo = id => { run(`UPDATE ordini SET tavolo_n=(SELECT ${ETI} FROM tavoli t WHERE t.id=ordini.tavolo_id) WHERE id=?`, id); return q1("SELECT tavolo_id t FROM ordini WHERE id=?", id).t; };
+  const fissaTavolo = id => { run(`UPDATE ordini SET tavolo_n=(SELECT CAST(numero AS TEXT) FROM tavoli t WHERE t.id=ordini.tavolo_id),uniti_n=(SELECT ${ETI} FROM tavoli t WHERE t.id=ordini.tavolo_id AND t.prima<>'') WHERE id=?`, id); return q1("SELECT tavolo_id t FROM ordini WHERE id=?", id).t; };
   function separa(id) {
     const t = q1("SELECT prima FROM tavoli WHERE id=?", id); if (!t.prima) return;
     const p = JSON.parse(t.prima); run("UPDATE tavoli SET x=?,y=?,w=?,h=?,prima='' WHERE id=?", p.x, p.y, p.w, p.h, id); run("UPDATE tavoli SET unito_a=NULL,unito_giorno='' WHERE unito_a=?", id);
@@ -129,7 +129,6 @@ function crea(dir, opz = {}) {
   // Le tavolate valgono per la serata, a meno che il conto sia ancora aperto.
   const scadute = () => qq(`SELECT DISTINCT unito_a id FROM tavoli WHERE unito_a IS NOT NULL AND unito_giorno<>? AND NOT EXISTS(SELECT 1 FROM ordini o WHERE o.tavolo_id=unito_a AND o.${APERTI})`, giornata()).forEach(t => separa(t.id));
   const tavolo = id => q1("SELECT * FROM tavoli WHERE id=? AND attivo=1", id) ?? no("Tavolo non trovato");
-  const numeroT = id => q1(`SELECT ${ETI} n FROM tavoli t WHERE t.id=?`, id).n;
   // Porta il conto di un tavolo dentro quello di un altro.
   function fondi(a, b) {
     for (const o of [a, b]) { const chi = nomeOrdine(o).toLowerCase(); if (pagato(o.id)) no(`Il ${chi} ha già una parte pagata: non si può unire`); if (JSON.parse(o.sconti).length) no(`Il ${chi} ha uno sconto: toglilo da Cassa, unisci i tavoli e rimettilo`); }
@@ -248,7 +247,7 @@ function crea(dir, opz = {}) {
       run("UPDATE ordini SET sconti=? WHERE id=?", JSON.stringify(l), id); return {};
     },
     // Chiusura: ogni ordine aperto va incassato o annullato, tutti insieme oppure nessuno.
-    "giornata/chiudi"({ scelte = {}, attesi = {} }) {
+    "giornata/chiudi"({ scelte = {}, attesi = {}, stampa = true }) {
       const g = giornata(), aperti = qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`), stampe = []; let altri = 0;
       for (const o of aperti) {
         const come = scelte[o.id], chi = nomeOrdine(o).toLowerCase(), t = conto(o.id).totale - pagato(o.id);
@@ -258,6 +257,7 @@ function crea(dir, opz = {}) {
           stampe.push(...r.stampe); if (come !== "annulla" && o.giorno !== g) altri += t;
         } catch (e) { if (e instanceof Errore) no(`${chi}: ${e.message}`); throw e; }
       }
+      if (!stampa) { stampe.forEach(s => run("UPDATE stampe SET stato='archiviata' WHERE id=?", s.id)); return { riepilogo: riepilogo(g) }; }
       return { stampe: [...stampe, stampaRiepilogo(g, altri)], riepilogo: riepilogo(g) };
     },
     "giornata/stampa"({ giorno }) { return { stampe: [stampaRiepilogo(giornoOk(giorno), 0)] }; },
@@ -324,18 +324,31 @@ function crea(dir, opz = {}) {
     "tavolo/unisci"({ tavoli, rapporto }) {
       if (!Array.isArray(tavoli) || new Set(tavoli).size !== tavoli.length || tavoli.length < 2 || tavoli.length > 20) no("Scegli almeno due tavoli");
       const r = Number.isFinite(rapporto) && rapporto > 0.2 && rapporto < 6 ? rapporto : 1.8, aperto = id => q1(`${SEL} WHERE o.tavolo_id=? AND o.${APERTI}`, id), g = giornata();
-      let tt = tavoli.map(tavolo); if (tt.some(t => t.unito_a)) no("Uno dei tavoli fa già parte di una tavolata"); if (new Set(tt.map(t => t.sala)).size > 1) no("Si uniscono solo tavoli della stessa sala");
-      const capo = tt.find(t => aperto(t.id)) ?? tt[0], altri = tt.filter(t => t !== capo), lungo = t => Math.max(t.w * r, t.h);
-      for (const t of altri) { const a = aperto(capo.id), b = aperto(t.id); if (b) fondi(a, b); }
-      const pren = [capo, ...altri].filter(t => t.pren_giorno === g && t.pren_nome).map(t => t.pren_nome), nomi = [...new Set(pren)].join(", ").slice(0, 30), o = aperto(capo.id);
-      if (o && !o.nome) run("UPDATE ordini SET nome=? WHERE id=?", nomi, o.id);
+      const scelti = tavoli.map(tavolo); if (scelti.some(t => t.unito_a)) no("Uno dei tavoli fa già parte di una tavolata"); if (new Set(scelti.map(t => t.sala)).size > 1) no("Si uniscono solo tavoli della stessa sala");
+      const nomi = [...new Set(scelti.filter(t => t.pren_giorno === g && t.pren_nome).map(t => t.pren_nome))].join(", ").slice(0, 30), conti = scelti.map(t => aperto(t.id)).filter(Boolean).sort((a, b) => a.tavolo - b.tavolo);
+      // Si riparte dai tavoli singoli: il numero piu' piccolo fra tutti diventa quello della tavolata, e il conto va su quel tavolo.
+      const ids = scelti.flatMap(t => [t.id, ...qq("SELECT id FROM tavoli WHERE unito_a=?", t.id).map(f => f.id)]); scelti.forEach(t => separa(t.id));
+      const tutti = ids.map(tavolo).sort((a, b) => a.numero - b.numero), [capo, ...altri] = tutti, lungo = t => Math.max(t.w * r, t.h);
+      // Chi ha gia' in mano un foglio con un altro numero va avvisato.
+      const avvisi = new Map(); for (const o of conti) if (+o.tavolo !== capo.numero) for (const rep of new Set(righe(o.id).filter(x => x.reparto_id && x.inviata).map(x => x.reparto_id))) avvisi.set(rep, [...(avvisi.get(rep) || []), o.tavolo]);
+      for (const b of conti.slice(1)) fondi(aperto(conti[0].tavolo_id), b);
+      if (conti.length) run("UPDATE ordini SET tavolo_id=?,nome=CASE WHEN nome='' THEN ? ELSE nome END WHERE id=?", capo.id, nomi, conti[0].id);
       // Sulla mappa resta un tavolo solo, lungo quanto tutti insieme.
-      const tot = lungo(capo) + altri.reduce((s, t) => s + lungo(t), 0), oriz = capo.w * r >= capo.h, w = oriz ? Math.min(tot / r, 60) : capo.w, h = oriz ? capo.h : Math.min(tot, 80);
-      if (!capo.prima) run("UPDATE tavoli SET prima=? WHERE id=?", JSON.stringify({ x: capo.x, y: capo.y, w: capo.w, h: capo.h }), capo.id);
-      run("UPDATE tavoli SET x=?,y=?,w=?,h=?,pren_nome=?,pren_giorno=? WHERE id=?", Math.max(0, Math.min(capo.x, 100 - w)), Math.max(0, Math.min(capo.y, 100 - h)), w, h, o ? "" : nomi, o || !nomi ? "" : g, capo.id);
-      for (const t of altri) { const figli = qq("SELECT id FROM tavoli WHERE unito_a=?", t.id); separa(t.id); for (const f of [t, ...figli]) run("UPDATE tavoli SET unito_a=?,pren_nome='',pren_giorno='' WHERE id=?", capo.id, f.id); }
-      run("UPDATE tavoli SET unito_giorno=? WHERE unito_a=?", g, capo.id); return { tavolo: capo.id };
+      const tot = tutti.reduce((s, t) => s + lungo(t), 0), oriz = capo.w * r >= capo.h, w = oriz ? Math.min(tot / r, 60) : capo.w, h = oriz ? capo.h : Math.min(tot, 80), o = conti.length > 0;
+      run("UPDATE tavoli SET prima=?,x=?,y=?,w=?,h=?,pren_nome=?,pren_giorno=? WHERE id=?", JSON.stringify({ x: capo.x, y: capo.y, w: capo.w, h: capo.h }), Math.max(0, Math.min(capo.x, 100 - w)), Math.max(0, Math.min(capo.y, 100 - h)), w, h, o ? "" : nomi, o || !nomi ? "" : g, capo.id);
+      for (const t of altri) run("UPDATE tavoli SET unito_a=?,unito_giorno=?,pren_nome='',pren_giorno='' WHERE id=?", capo.id, g, t.id);
+      const lista = tutti.map(t => t.numero).join("+");
+      return { tavolo: capo.id, stampe: [...avvisi].map(([rep, nn]) => accoda(rep, "Tavoli uniti " + lista, [["TAVOLI UNITI", 2], ...nn.map(n => [`IL TAVOLO ${n} ORA E' IL TAVOLO ${capo.numero}`, 1]), SEP, ["Tavoli uniti: " + lista], ["I piatti gia' ordinati non cambiano."], [dataIt()]])) };
     },
+    // Linee, divisori e zone: solo disegno. Le linee hanno h=0 se orizzontali, w=0 se verticali.
+    "sala/elemento"({ id, sala, tipo, x, y, w, h, testo: nome = "" }) {
+      if (!["linea", "tratteggio", "divisorio", "zona"].includes(tipo)) no("Tipo non valido"); nome = testo(nome, 30, "Nome", true);
+      if (![x, y, w, h].every(v => Number.isFinite(v) && v >= 0 && v <= 100) || (tipo === "zona" ? w < 3 || h < 3 : (w === 0) === (h === 0) || w + h < 2)) no("Posizione non valida");
+      if (id) { esiste("elementi", id, "Elemento"); run("UPDATE elementi SET tipo=?,x=?,y=?,w=?,h=?,testo=? WHERE id=?", tipo, x, y, w, h, nome, id); return {}; }
+      if (q1("SELECT COUNT(*) n FROM elementi").n >= 300) no("Troppi elementi sulla mappa");
+      return { elemento: Number(run("INSERT INTO elementi(sala,tipo,x,y,w,h,testo) VALUES(?,?,?,?,?,?,?)", testo(sala, 20, "Sala"), tipo, x, y, w, h, nome).lastInsertRowid) };
+    },
+    "sala/togliElemento"({ id }) { run("DELETE FROM elementi WHERE id=?", id); return {}; },
     "tavolo/separa"({ id }) { if (!tavolo(id).prima) no("Questo tavolo non è unito ad altri"); separa(id); return {}; },
     "piatto/categoria"({ id, categoria }) { esiste("piatti", id, "Piatto"); run("UPDATE piatti SET categoria_id=? WHERE id=?", esiste("categorie", categoria, "Categoria"), id); return {}; },
     "categoria/salva"({ id, nome, colore, reparto }) {
@@ -386,6 +399,7 @@ function crea(dir, opz = {}) {
   const problemi = () => qq("SELECT s.id,s.titolo,s.stato,s.errore,r.nome reparto FROM stampe s JOIN reparti r ON r.id=s.reparto_id WHERE s.stato='errore' OR (s.stato='attesa' AND s.errore<>'') ORDER BY s.id");
   const stato = () => (scadute(), {
     giorno: giornata(), impostazioni: imp(), cartella: dir, reparti: qq("SELECT * FROM reparti ORDER BY id"), categorie: qq("SELECT * FROM categorie ORDER BY ordine,id").map(c => ({ ...c, fissa: FISSE.has(c.nome) })),
+    elementi: qq("SELECT * FROM elementi ORDER BY tipo<>'zona',id"),
     piatti: qq("SELECT * FROM piatti WHERE attivo=1 ORDER BY id"), varianti: qq("SELECT * FROM varianti WHERE attivo=1 ORDER BY id"), tavoli: qq(`SELECT id,numero,${ETI} etichetta,prima<>'' uniti,sala,x,y,w,h,CASE WHEN pren_giorno=? THEN pren_nome ELSE '' END prenotato FROM tavoli t WHERE attivo=1 AND unito_a IS NULL ORDER BY prima='',numero`, giornata()),
     ordini: qq(`${SEL} WHERE o.${APERTI} ORDER BY o.id`).map(o => { const rs = righe(o.id), ps = pagamenti(o.id), gia = pagato(o.id), k = conto(o.id); return { ...o, sconti: k.sconti, sconto: k.sconto, lordo: k.lordo, righe: rs.map(r => ({ ...r, tot: totRiga(r), pagate: pagate(ps, r.id) })), totale: k.totale, pagamenti: ps, pagato: gia, resta: k.totale - gia, daInviare: daInviare(rs).length }; }), problemi: problemi(), sito: sito.stato()
   });

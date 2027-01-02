@@ -88,6 +88,11 @@ function contorni(db) {
   db.prepare("UPDATE categorie SET ordine=ordine+1 WHERE ordine>?").run(s);
   db.prepare("INSERT INTO categorie(nome,colore,reparto_id,ordine) VALUES('Contorni','#6b8e23',?,?)").run(r, s + 1);
 }
+// v9: linee e divisori sulla mappa della sala; il conto ricorda quali tavoli erano uniti
+const SCHEMA9 = `
+ALTER TABLE ordini ADD COLUMN uniti_n TEXT;
+CREATE TABLE elementi(id INTEGER PRIMARY KEY, sala TEXT NOT NULL, tipo TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, testo TEXT NOT NULL DEFAULT '');
+PRAGMA user_version=9;`;
 
 const due = n => String(n).padStart(2, "0");
 const data = d => `${d.getFullYear()}-${due(d.getMonth() + 1)}-${due(d.getDate())}`;
@@ -108,6 +113,7 @@ function apri(dir) {
   if (v() === 5) tx(db, () => { menuGrigliata(db); db.exec("PRAGMA user_version=6"); });
   if (v() === 6) tx(db, () => db.exec(SCHEMA7));
   if (v() === 7) tx(db, () => { contorni(db); db.exec(SCHEMA8); });
+  if (v() === 8) tx(db, () => db.exec(SCHEMA9));
   return db;
 }
 function tx(db, f) {

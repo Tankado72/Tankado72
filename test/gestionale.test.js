@@ -79,7 +79,7 @@ test("accetta solo richieste dal PC principale", async () => {
 });
 test("testo per la stampante solo ASCII e a capo entro 48 colonne", () => {
   A.equal(ascii("Crocchè, menù, Picaña 5€"), "Crocche', menu', Picana 5EUR");
-  escpos([["parola ".repeat(20)]]).toString("latin1").replace(/\x1d!.|\x1bE.|\x1b@|\x1dVB\x00/gs, "").split("\n").forEach(r => A.ok(r.length <= 48, r));
+  escpos([["parola ".repeat(20)]]).toString("latin1").replace(/\x1d!.|\x1b[EMG].|\x1b@|\x1dVB\x00/gs, "").split("\n").forEach(r => A.ok(r.length <= 48, r));
 });
 test("USB: spenta riprova e stampa una volta, bloccata avvisa senza doppioni, elenco stampanti", { skip: process.platform === "win32" }, async () => {
   // finto PowerShell: legge da un file come si comporta la stampante e registra le stampe riuscite
@@ -149,7 +149,7 @@ test("un file sbagliato non cancella i dati importati", async () => {
   A.equal((await importa(Buffer.from("non sono uno zip, sono testo qualunque"))).http, 400); A.equal((await get("storico")).anni[0].n, 1);
 });
 test("un database della versione precedente si aggiorna senza perdere ordini", async () => {
-  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; ALTER TABLE ordini DROP COLUMN tavolo_n; ALTER TABLE tavoli DROP COLUMN attivo; ALTER TABLE tavoli DROP COLUMN unito_a; ALTER TABLE tavoli DROP COLUMN unito_giorno; ALTER TABLE tavoli DROP COLUMN prima; ALTER TABLE ordini DROP COLUMN nome; ALTER TABLE tavoli DROP COLUMN pren_nome; ALTER TABLE tavoli DROP COLUMN pren_giorno; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
+  await si("ordine/nuovo", { tipo: "banco" }); app.db.exec("DROP TABLE pagamenti; DROP TABLE sito_piatti; DROP TABLE sito_richieste; DROP TABLE sito_log; DROP TABLE elementi; ALTER TABLE ordini DROP COLUMN uniti_n; ALTER TABLE ordini DROP COLUMN tavolo_n; ALTER TABLE tavoli DROP COLUMN attivo; ALTER TABLE tavoli DROP COLUMN unito_a; ALTER TABLE tavoli DROP COLUMN unito_giorno; ALTER TABLE tavoli DROP COLUMN prima; ALTER TABLE ordini DROP COLUMN nome; ALTER TABLE tavoli DROP COLUMN pren_nome; ALTER TABLE tavoli DROP COLUMN pren_giorno; ALTER TABLE ordini DROP COLUMN sconti; ALTER TABLE ordini DROP COLUMN sconto; ALTER TABLE ordini DROP COLUMN note; DROP TABLE storico_righe; DROP TABLE storico_conti; PRAGMA user_version=1;"); app.chiudi(); await avvia();
   A.equal(st.ordini.length, 1); A.deepEqual((await get("storico")).anni, []);
 });
 test("importa i clienti di QuickConto senza doppioni e senza toccare quelli esistenti", async () => {
@@ -252,14 +252,30 @@ test("tavoli: nuovo, numero, scambio, misura, eliminazione; i conti passati non 
   await si("tavolo/togli", { id: a.id }); A.equal(t(2), undefined); await si("tavolo/salva", { numero: 2, sala, x: 5, y: 5, w: 8, h: 10 });
   A.equal((await get("giornata?giorno=" + st.giorno)).chiusi[0].tavolo, "1");
 });
-test("tavolata: unisce i conti, si separa al pagamento, a fine serata e a mano", async () => {
+test("tavolata: numero piu' piccolo, conti uniti, avviso ai reparti, separazione", async () => {
   const t = n => st.tavoli.find(t => t.numero === n), [a, b, c] = [1, 3, 22].map(t), geo = x => [x.x, x.y, x.w, x.h], nuovo = async (x, cop, p) => { const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: x.id, coperti: cop })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto(p), uscita: 1 }); return id; };
   const ob = await nuovo(b, 2, "Praga"), oc = await nuovo(c, 3, "Regina"); await si("ordine/invia", { ordine: ob }); await si("ordine/sconti", { ordine: oc, sconti: [{ tipo: "%", valore: 1000, nome: "" }] });
-  const ids = [a.id, b.id, c.id]; A.match((await post("tavolo/unisci", { tavoli: ids, rapporto: 1.8 })).errore, /sconto/); A.equal(st.tavoli.length, (await get("stato")).tavoli.length); await si("ordine/sconti", { ordine: oc, sconti: [] });
-  A.equal((await si("tavolo/unisci", { tavoli: ids, rapporto: 1.8 })).tavolo, b.id); A.equal(st.ordini.length, 1); A.equal(o(ob).tavolo, "1+3+22"); A.equal(o(ob).coperti, 5); A.equal(o(ob).totale, 1000 + 900 + 700); A.equal(o(ob).daInviare, 1); A.equal(t(1), undefined); A.ok(t(3).w * t(3).h > b.w * b.h);
-  A.match((await post("ordine/nuovo", { tipo: "sala", tavolo: a.id, coperti: 1 })).errore, /tavolata/); A.match(JSON.stringify((await si("ordine/invia", { ordine: ob })).stampe), /TAVOLO 1\+3\+22/);
+  const un = (...x) => ({ tavoli: x.map(t => t.id), rapporto: 1.8 }); A.match((await post("tavolo/unisci", un(c, b, a))).errore, /sconto/); st = await get("stato"); A.ok(t(1) && t(22)); A.equal(o(ob).tavolo, "3"); await si("ordine/sconti", { ordine: oc, sconti: [] });
+  const u = await si("tavolo/unisci", un(c, b, a)); A.equal(u.tavolo, a.id); A.equal(u.stampe.length, 1); A.match(JSON.stringify(u.stampe), /IL TAVOLO 3 ORA E' IL TAVOLO 1"/); A.doesNotMatch(JSON.stringify(u.stampe), /TAVOLO 22 ORA/);
+  A.equal(st.ordini.length, 1); A.equal(o(ob).tavolo, "1"); A.equal(o(ob).tavoli, "1+3+22"); A.equal(o(ob).tavolo_id, a.id); A.equal(o(ob).coperti, 5); A.equal(o(ob).totale, 1000 + 900 + 700); A.equal(o(ob).daInviare, 1); A.equal(t(3), undefined); A.ok(t(1).w * t(1).h > a.w * a.h);
+  A.match((await post("ordine/nuovo", { tipo: "sala", tavolo: b.id, coperti: 1 })).errore, /tavolata/); A.match(JSON.stringify((await si("ordine/invia", { ordine: ob })).stampe), /"TAVOLO 1",2.*Tavoli uniti: 1\+3\+22/);
   const nn = (await si("ordine/nuovo", { tipo: "banco" })).ordine; A.equal(o(nn).numero, 3, "il numero gia' stampato non si riusa");
-  await si("ordine/incassa", { ordine: ob, pagamento: "Carta", atteso: 2600 }); A.deepEqual(geo(t(3)), geo(b)); A.ok(t(1) && t(22)); A.equal((await get("giornata?giorno=" + st.giorno)).chiusi[0].tavolo, "1+3+22");
-  await si("tavolo/prenota", { id: c.id, nome: "Rossi" }); await si("tavolo/unisci", { tavoli: [a.id, c.id], rapporto: 1.8 }); A.equal(t(1).prenotato, "Rossi"); await si("tavolo/unisci", { tavoli: [b.id, a.id], rapporto: 1.8 }); A.equal(t(3).etichetta, "1+3+22"); await si("tavolo/separa", { id: b.id }); for (const [n, x] of [[1, a], [3, b], [22, c]]) A.deepEqual(geo(t(n)), geo(x));
-  await si("tavolo/unisci", { tavoli: [a.id, c.id], rapporto: 1.8 }); app.db.exec("UPDATE tavoli SET unito_giorno='2020-01-01' WHERE unito_a IS NOT NULL"); st = await get("stato"); A.ok(t(22)); A.deepEqual(geo(t(1)), geo(a));
+  await si("ordine/incassa", { ordine: ob, pagamento: "Carta", atteso: 2600 }); A.deepEqual(geo(t(1)), geo(a)); A.ok(t(3) && t(22)); const g = (await get("giornata?giorno=" + st.giorno)).chiusi[0]; A.equal(g.tavolo, "1"); A.equal(g.tavoli, "1+3+22");
+  await si("tavolo/prenota", { id: c.id, nome: "Rossi" }); A.equal((await si("tavolo/unisci", un(b, c))).stampe.length, 0); A.equal(t(3).prenotato, "Rossi"); const od = await nuovo(b, 2, "Praga"); await si("ordine/invia", { ordine: od });
+  A.match(JSON.stringify((await si("tavolo/unisci", un(b, a))).stampe), /IL TAVOLO 3 ORA E' IL TAVOLO 1"/); A.equal(t(1).etichetta, "1+3+22"); await si("tavolo/separa", { id: a.id }); A.equal(o(od).tavolo, "1", "separando il numero non cambia"); A.equal(o(od).tavoli, null); for (const [n, x] of [[1, a], [3, b], [22, c]]) A.deepEqual(geo(t(n)), geo(x));
+  await si("ordine/annulla", { ordine: od }); await si("tavolo/unisci", un(a, c)); app.db.exec("UPDATE tavoli SET unito_giorno='2020-01-01' WHERE unito_a IS NOT NULL"); st = await get("stato"); A.ok(t(22)); A.deepEqual(geo(t(1)), geo(a));
+});
+test("comanda: piatto in grassetto, varianti e note piu' piccole e senza grassetto", async () => {
+  const { escpos } = require("../stampa"); const s = escpos([["1 PRAGA", 1], ["   + Olive", 3], ["fine"]]).toString("latin1");
+  A.ok(s.includes("\x1bM\x00\x1d!\x01\x1bE\x01\x1bG\x011 PRAGA")); A.ok(s.includes("\x1bM\x01\x1d!\x01\x1bE\x00\x1bG\x00   + Olive")); A.ok(s.includes("\x1bM\x00\x1d!\x00\x1bE\x00\x1bG\x00fine"));
+  const id = (await si("ordine/nuovo", { tipo: "asporto", ora: "20:00", nome: "Prova", tel: "" })).ordine, r = (await si("riga/aggiungi", { ordine: id, piatto: piatto("Praga") })).riga; await si("riga/nota", { riga: r, testo: "ben cotta" });
+  const c = (await si("ordine/invia", { ordine: id })).stampe[0].contenuto; A.equal(c.find(x => x[0] === "1 PRAGA")[1], 1); A.equal(c.find(x => /ben cotta/.test(x[0]))[1], 3);
+});
+test("chiusura senza stampa: nessun foglio in coda", async () => {
+  finta = await stampanteFinta(); await collega(finta.address().port); const id = (await si("ordine/nuovo", { tipo: "sala", tavolo: st.tavoli[0].id, coperti: 1 })).ordine; await si("riga/aggiungi", { ordine: id, piatto: piatto("Regina"), uscita: 1 }); await si("ordine/invia", { ordine: id }); await finche(() => fogli.length === 1);
+  const x = await si("giornata/chiudi", { scelte: { [id]: "annulla" }, stampa: false }); A.equal(x.stampe, undefined); A.equal(x.riepilogo.annullati.n, 1); await new Promise(r => setTimeout(r, 200)); A.equal(fogli.length, 1); A.equal((await get("problemi")).length, 0);
+});
+test("linee, divisori e zone sulla mappa", async () => {
+  const sala = st.tavoli[0].sala, e = { sala, tipo: "linea", x: 10, y: 10, w: 20, h: 0 }, id = (await si("sala/elemento", e)).elemento; await si("sala/elemento", { ...e, id, w: 0, h: 30, testo: "Ingresso" }); A.deepEqual(st.elementi.map(x => [x.h, x.testo]), [[30, "Ingresso"]]);
+  for (const k of [{ tipo: "x" }, { w: 0 }, { h: 5 }, { x: -1 }, { tipo: "zona" }]) A.equal((await post("sala/elemento", { ...e, ...k })).http, 400); await si("sala/togliElemento", { id }); A.equal(st.elementi.length, 0);
 });

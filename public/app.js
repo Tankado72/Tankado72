@@ -12,7 +12,7 @@ const riga = () => ord()?.righe.find(r => r.id === S.sel);
 const rep = id => D.reparti.find(r => r.id === id)?.nome || "-";
 const pizze = o => o.righe.filter(r => r.categoria === "Pizze").reduce((s, r) => s + r.qta, 0);
 const colore = o => o.stato === "conto" ? "conto" : o.stato === "pronto" && !o.daInviare ? "pronto" : o.righe.some(r => r.inviata) && !o.daInviare ? "inv" : "occ";
-const nome = o => o.tipo === "sala" ? "Tavolo " + o.tavolo + (o.nome ? " - " + o.nome : "") : o.tipo === "asporto" ? `Asporto ${o.ora} - ${o.cliente}` : "Banco";
+const nome = o => o.tipo === "sala" ? "Tavolo " + o.tavolo + (o.tavoli ? ` (${o.tavoli})` : "") + (o.nome ? " - " + o.nome : "") : o.tipo === "asporto" ? `Asporto ${o.ora} - ${o.cliente}` : "Banco";
 let tt;
 const dis = c => c ? "" : "disabled";
 const toast = m => { const d = $("#dlg"); // con una finestra aperta il messaggio va dentro, altrimenti resta coperto
@@ -30,13 +30,13 @@ async function api(p, body = {}) {
   else if (j.stampe?.length) toast(j.stampe[0].titolo + ": " + j.stampe.map(s => s.reparto).join(", "));
   return j;
 }
-const foglio = c => `<pre>${c.map(([t, g]) => g ? `<b>${esc(t)}</b>` : esc(/^-+$/.test(t) ? "-".repeat(32) : t.replace(/ {4,}/g, "   "))).join("\n")}</pre>`;
+const foglio = c => `<pre>${c.map(([t, g]) => g ? `<b class="${g === 3 ? "nt" : ""}">${esc(t)}</b>` : esc(/^-+$/.test(t) ? "-".repeat(32) : t.replace(/ {4,}/g, "   "))).join("\n")}</pre>`;
 const fogli = (t, ss) => dlg(`<h2>${esc(t)}</h2><div class="papers">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${foglio(s.contenuto)}</div>`).join("")}</div><button class="pri" data-a="chiudi">Chiudi</button>`);
 // Anteprima prima della stampa. "dopo" riceve true se il foglio e' partito, false se si e' rinunciato.
 async function stampa(azione, corpo, tipo, dopo) {
   if (!["tutto", tipo].includes(D.impostazioni.anteprima)) { if ($("#dlg").open) chiudi(); await api(azione, corpo); if (dopo) dopo(true); return; }
   const ss = (await api(azione, { ...corpo, anteprima: true })).anteprima; S.ant = { azione, corpo, dopo };
-  dlg(`<h2>Anteprima: ${ss.length === 1 ? esc(ss[0].titolo) : ss.length + " fogli"}</h2><div class="papers ante">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${s.configurata ? "" : ` <span class="err">stampante non configurata</span>`}<pre class="vera">${s.contenuto.map(([t, g]) => g ? `<b class="${g === 2 ? "xl" : ""}">${esc(t)}</b>` : esc(t)).join("\n")}</pre></div>`).join("")}</div>
+  dlg(`<h2>Anteprima: ${ss.length === 1 ? esc(ss[0].titolo) : ss.length + " fogli"}</h2><div class="papers ante">${ss.map(s => `<div><b>${esc(s.reparto)}</b>${s.configurata ? "" : ` <span class="err">stampante non configurata</span>`}<pre class="vera">${s.contenuto.map(([t, g]) => g ? `<b class="${["", "pt", "xl", "nt"][g]}">${esc(t)}</b>` : esc(t)).join("\n")}</pre></div>`).join("")}</div>
     <div class="g g2 big"><button data-a="antNo">Non stampare</button><button class="pri" data-a="antStampa" autofocus>Stampa</button></div>${azione === "ordine/invia" ? `<p class="mut">"Non stampare" torna all'ordine: i piatti restano da inviare. Se i reparti sanno già tutto: <button data-a="antSenza">Segna inviata senza stampare</button></p>` : ""}`);
 }
 // Larghezza della mappa rispetto all'altezza: serve per girare e allungare i tavoli, che sono misurati in percentuale.
@@ -46,6 +46,13 @@ function dTavolo(id) {
   let n = 1; const usati = new Set(D.tavoli.flatMap(t => t.etichetta.split("+").map(Number))); while (usati.has(n)) n++;
   dlg(`<h2>${t ? "Tavolo " + t.numero : "Nuovo tavolo"}</h2><form data-f="tavolo"><input type="hidden" name="id" value="${id ?? ""}"><label>Numero<input name="numero" type="number" min="1" max="999" required value="${t?.numero ?? n}"></label><label>Sala (scegli o scrivi un nome nuovo)<input name="sala" list="sale" required maxlength="20" autocomplete="off" value="${esc(t?.sala ?? S.sala)}"></label><datalist id="sale">${sale.map(s => `<option value="${esc(s)}">`).join("")}</datalist>${btn2(t ? "Salva" : "Crea tavolo")}</form>${t ? `<br><div class="g g2"><button data-a="gira" data-v="${id}">Gira il tavolo</button><button class="del" data-a="togliTavolo" data-v="${id}">Elimina tavolo</button></div>` : ""}`);
 }
+const NOMI_EL = { linea: "Linea", tratteggio: "Linea tratteggiata", divisorio: "Divisorio", zona: "Zona con nome" };
+function dElemento(id) {
+  const e = D.elementi.find(e => e.id === id);
+  dlg(`<h2>${NOMI_EL[e.tipo]}</h2><form data-f="elemento"><input type="hidden" name="id" value="${id}"><label>${e.tipo === "zona" ? "Nome della zona" : "Scritta accanto (facoltativa)"}<input name="testo" maxlength="30" autocomplete="off" placeholder="es. Bancone, Ingresso" value="${esc(e.testo)}"></label>${btn2("Salva")}</form><br><div class="g g2"><button data-a="giraEl" data-v="${id}">Gira</button><button class="del" data-a="togliEl" data-v="${id}">Elimina</button></div>`);
+}
+const corpoEl = (e, n) => ({ id: e.id, tipo: e.tipo, x: e.x, y: e.y, w: e.w, h: e.h, testo: e.testo, ...n });
+const verso = e => e.tipo === "zona" ? "" : e.h === 0 ? "o" : "v";
 // Primo spazio vuoto della mappa, con la misura del tavolo piu' piccolo.
 function postoLibero(sala) {
   const l = D.tavoli.filter(t => t.sala.toLowerCase() === sala.toLowerCase()), { w, h } = [...(l.length ? l : D.tavoli)].sort((a, b) => a.w * a.h - b.w * b.h)[0];
@@ -93,8 +100,8 @@ const VISTE = {
     const sale = [...new Set(D.tavoli.map(t => t.sala))], di = t => D.ordini.find(o => o.tavolo_id === t.id); if (!sale.includes(S.sala)) S.sala = sale[0]; const un = S.unisci;
     return `<div class="bar">${sale.map(s => { const ts = D.tavoli.filter(t => t.sala === s); return `<button data-a="cambiaSala" data-v="${esc(s)}" class="${S.sala === s ? "on" : ""}">${esc(s)} ${ts.filter(di).length}/${ts.length}</button>`; }).join("")}
     ${key("libero", "Libero")}${key("pren", "Prenotato")}${key("occ", "Da inviare")}${key("inv", "Comanda inviata")}${key("conto", "Chiesto conto")}
-    ${un ? `<b class="push">${un.length ? "Scelti: " + un.map(i => D.tavoli.find(t => t.id === i).etichetta).join(", ") : "Tocca i tavoli da unire"}</b><button class="pri" data-a="unisciSi" ${dis(un.length > 1)}>Unisci</button><button data-a="unisciNo">Annulla</button>` : S.layout ? `<button class="push" data-a="nuovoTavolo">Nuovo tavolo</button><button class="on" data-a="layout">Fine modifiche</button>` : S.sposta ? `<b class="push">Tocca il tavolo libero di destinazione</b><button data-a="nonSpostare">Annulla</button>` : `<button class="push" data-a="unisci">Unisci tavoli</button><button data-a="layout">Modifica tavoli</button>`}</div>${S.layout ? `<p class="notac">Trascina un tavolo per spostarlo, trascina il suo angolo in basso a destra per cambiarne la misura, toccalo per numero, sala, girarlo o eliminarlo.</p>` : ""}
-    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : t.prenotato ? "pren" : "libero"}${un?.includes(t.id) ? " scelto-t" : ""}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.etichetta}"><b>${esc(t.etichetta)}</b>${o ? `${o.nome ? `<small>${esc(o.nome)}</small>` : ""}<small>${o.coperti} cop. ${eur(o.totale)}</small>` : t.prenotato ? `<small>${esc(t.prenotato)}</small>` : ""}</button>`; }).join("")}</div></div>`;
+    ${un ? `<b class="push">${un.length ? "Scelti: " + un.map(i => D.tavoli.find(t => t.id === i).numero).join(", ") : "Tocca i tavoli da unire"}</b><button class="pri" data-a="unisciSi" ${dis(un.length > 1)}>Unisci</button><button data-a="unisciNo">Annulla</button>` : S.layout ? `<button class="push" data-a="nuovoTavolo">Nuovo tavolo</button><button data-a="nuovoEl">Linea o divisorio</button><button class="on" data-a="layout">Fine modifiche</button>` : S.sposta ? `<b class="push">Tocca il tavolo libero di destinazione</b><button data-a="nonSpostare">Annulla</button>` : `<button class="push" data-a="unisci">Unisci tavoli</button><button data-a="layout">Modifica tavoli</button>`}</div>${S.layout ? `<p class="notac">Trascina per spostare: vicino agli altri si allinea da solo. Trascina l'angolo nero per cambiare misura. Tocca per modificare, girare o eliminare.</p>` : ""}
+    <div class="mapw"><div class="map ${S.layout ? "muovi" : ""}">${D.elementi.filter(e => e.sala === S.sala).map(e => `<button class="el ${e.tipo} ${verso(e)}" data-a="elemento" data-v="${e.id}" ${S.layout ? "" : `tabindex="-1" aria-hidden="true"`} style="left:${e.x}%;top:${e.y}%;${e.w ? `width:${e.w}%;` : ""}${e.h ? `height:${e.h}%` : ""}" aria-label="${NOMI_EL[e.tipo]} ${esc(e.testo)}"><span>${esc(e.testo)}</span></button>`).join("")}${D.tavoli.filter(t => t.sala === S.sala).map(t => { const o = di(t); return `<button class="tav ${o ? colore(o) : t.prenotato ? "pren" : "libero"}${un?.includes(t.id) ? " scelto-t" : ""}" data-a="tavolo" data-v="${t.id}" style="left:${t.x}%;top:${t.y}%;width:${t.w}%;height:${t.h}%" aria-label="Tavolo ${t.numero}"><b>${t.numero}</b>${t.uniti ? `<small class="un">uniti ${esc(t.etichetta)}</small>` : ""}${o ? `${o.nome ? `<small>${esc(o.nome)}</small>` : ""}${t.w > 9 ? `<small>${o.coperti} cop. ${eur(o.totale)} €</small>` : `<small>${o.coperti} cop.</small><small>${eur(o.totale)} €</small>`}` : t.prenotato ? `<small>${esc(t.prenotato)}</small>` : ""}</button>`; }).join("")}</div></div>`;
   },
   asporto() {
     const as = D.ordini.filter(o => o.tipo === "asporto"), i = D.impostazioni, m = h => +h.slice(0, 2) * 60 + +h.slice(3), sl = new Set(as.map(o => o.ora)), n = as.reduce((s, o) => s + pizze(o), 0);
@@ -210,10 +217,15 @@ const A = {
     if (S.sposta) { await api("ordine/sposta", { ordine: S.sposta, tavolo: +v }); S.sposta = null; return toast("Tavolo spostato"); }
     if (o) return apriOrdine(o.id);
     const tv = D.tavoli.find(t => t.id === +v);
-    dlg(`<h2>Tavolo ${esc(tv.etichetta)}: quanti coperti?</h2><div class="prenr"><label>Nome della prenotazione (facoltativo)<input id="pren" maxlength="30" autocomplete="off" value="${esc(D.tavoli.find(t => t.id === +v).prenotato)}"></label><button data-a="prenota" data-v="${v}">Salva nome e lascia libero</button></div><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>${tv.uniti ? ` <button data-a="separa_t" data-v="${v}">Separa la tavolata</button>` : ""}`);
+    dlg(`<h2>Tavolo ${tv.numero}${tv.uniti ? ` (uniti ${esc(tv.etichetta)})` : ""}: quanti coperti?</h2><div class="prenr"><label>Nome della prenotazione (facoltativo)<input id="pren" maxlength="30" autocomplete="off" value="${esc(D.tavoli.find(t => t.id === +v).prenotato)}"></label><button data-a="prenota" data-v="${v}">Salva nome e lascia libero</button></div><div class="g g6 big">${Array.from({ length: 30 }, (_, i) => `<button data-a="coperti" data-v="${v}:${i + 1}">${i + 1}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>${tv.uniti ? ` <button data-a="separa_t" data-v="${v}">Separa la tavolata</button>` : ""}`);
   },
   unisci() { S.unisci = []; }, unisciNo() { S.unisci = null; },
-  async unisciSi() { const r = await api("tavolo/unisci", { tavoli: S.unisci, rapporto: rapporto() }); S.unisci = null; toast("Tavolata " + D.tavoli.find(t => t.id === r.tavolo).etichetta); },
+  async unisciSi() { const r = await api("tavolo/unisci", { tavoli: S.unisci, rapporto: rapporto() }); S.unisci = null; const t = D.tavoli.find(t => t.id === r.tavolo); if (!$("#dlg").open) toast(`Tavoli ${t.etichetta} uniti: ora è il tavolo ${t.numero}${r.stampe.length ? ". Avviso stampato ai reparti" : ""}`); },
+  nuovoEl() { dlg(`<h2>Cosa vuoi aggiungere?</h2><div class="g g2 big">${Object.entries(NOMI_EL).map(([k, n]) => `<button data-a="creaEl" data-v="${k}">${n}</button>`).join("")}</div><br><button data-a="chiudi">Annulla</button>`); },
+  async creaEl(tipo) { const r = await api("sala/elemento", { sala: S.sala, tipo, x: 40, y: 45, w: 20, h: tipo === "zona" ? 20 : 0 }); chiudi(); if (tipo === "zona") dElemento(r.elemento); else toast("Aggiunto al centro della mappa: trascinalo dove serve"); },
+  elemento(v) { if (!S.layout) return; if (S.mosso) { S.mosso = false; return; } dElemento(+v); },
+  async giraEl(v) { const e = D.elementi.find(e => e.id === +v), r = rapporto(), w = Math.min(e.h / r, 100), h = Math.min(e.w * r, 100), c = (p, m) => Math.round(Math.min(Math.max(p, 0), 100 - m) * 10) / 10; await api("sala/elemento", corpoEl(e, { w, h, x: c(e.x + (e.w - w) / 2, w), y: c(e.y + (e.h - h) / 2, h) })); chiudi(); },
+  async togliEl(v) { await api("sala/togliElemento", { id: +v }); chiudi(); },
   async separa_t(v) { await api("tavolo/separa", { id: +v }); if ($("#dlg").open) chiudi(); toast("Tavoli separati"); },
   nuovoTavolo: () => dTavolo(null),
   async gira(v) { const t = D.tavoli.find(t => t.id === +v), r = rapporto(), w = Math.min(t.h / r, 100), h = Math.min(t.w * r, 100), c = (p, m) => Math.round(Math.min(Math.max(p, 0), 100 - m) * 10) / 10; await api("tavolo/posizione", { id: t.id, w, h, x: c(t.x + (t.w - w) / 2, w), y: c(t.y + (t.h - h) / 2, h) }); chiudi(); },
@@ -262,8 +274,8 @@ const A = {
   },
   async chiusura() {
     D = await leggi("stato"); const os = D.ordini;
-    dlg(`<h2>Chiusura del ${dataIt(D.giorno)}</h2>${os.length ? `<p class="notac"><b>Attenzione: ${os.length === 1 ? "1 ordine è ancora aperto" : os.length + " ordini sono ancora aperti"}.</b> Scegli per ognuno come chiuderlo. Dopo non si può tornare indietro.</p>` : `<p>Tutti gli ordini sono chiusi. Confermando si stampa il riepilogo del giorno.</p>`}
-    <form data-f="chiusura"><div class="alto">${os.length ? `<table><tr><th>Ordine</th><th class="n">Da pagare €</th><th>Come si chiude</th></tr>${os.map(o => `<tr><td>${esc(nome(o))}${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}${o.daInviare && o.tipo !== "banco" ? `<br><span class="err">piatti non inviati</span>` : ""}</td><td class="n">${eur(o.resta)}<input type="hidden" name="a${o.id}" value="${o.resta}"></td><td><select name="s${o.id}" required aria-label="Chiusura di ${esc(nome(o))}"><option value="">Scegli...</option><option value="Contanti">Pagato in contanti</option><option value="Carta">Pagato con carta</option><option value="annulla">Annulla, non pagato</option></select></td></tr>`).join("")}</table>` : ""}</div><p class="mut">La chiusura fiscale si fa a parte, sulla cassa Olivetti.</p>${btn2("Chiudi la giornata")}</form>`);
+    dlg(`<h2>Chiusura del ${dataIt(D.giorno)}</h2>${os.length ? `<p class="notac"><b>Attenzione: ${os.length === 1 ? "1 ordine è ancora aperto" : os.length + " ordini sono ancora aperti"}.</b> Scegli per ognuno come chiuderlo. Dopo non si può tornare indietro.</p>` : `<p>Tutti gli ordini sono chiusi.</p>`}
+    <form data-f="chiusura"><div class="alto">${os.length ? `<table><tr><th>Ordine</th><th class="n">Da pagare €</th><th>Come si chiude</th></tr>${os.map(o => `<tr><td>${esc(nome(o))}${o.giorno !== D.giorno ? "<br>del " + dataIt(o.giorno) : ""}${o.daInviare && o.tipo !== "banco" ? `<br><span class="err">piatti non inviati</span>` : ""}</td><td class="n">${eur(o.resta)}<input type="hidden" name="a${o.id}" value="${o.resta}"></td><td><select name="s${o.id}" required aria-label="Chiusura di ${esc(nome(o))}"><option value="">Scegli...</option><option value="Contanti">Pagato in contanti</option><option value="Carta">Pagato con carta</option><option value="annulla">Annulla, non pagato</option></select></td></tr>`).join("")}</table>` : ""}</div><p class="mut">"Senza stampare": non esce nessun foglio, nemmeno gli annulli ai reparti. Il riepilogo si può stampare anche dopo.<br>La chiusura fiscale si fa a parte, sulla cassa Olivetti.</p><div class="g g3 big"><button type="button" data-a="chiudi">Annulla</button><button name="stampa" value="no">Chiudi senza stampare</button><button class="pri" name="stampa" value="si">Chiudi e stampa</button></div></form>`);
   },
   dividi() { const o = ord(); if (o.tipo !== "banco" && o.daInviare) return toast("Ci sono piatti non ancora inviati ai reparti"); S.div = { modo: "piatti", n: Math.max(2, o.coperti - o.pagamenti.length), sel: {} }; dDividi(); },
   divModo(v) { S.div.modo = v; dDividi(); },
@@ -348,15 +360,16 @@ const F = {
     if (t && altro && !altro.uniti) { S.scambio = b; return dlg(`<h2>Il tavolo ${b.numero} esiste già</h2><p>Vuoi scambiare i numeri? Questo diventa il ${b.numero} e l'altro diventa il ${t.numero}.</p><div class="g g2"><button data-a="chiudi">Annulla</button><button class="pri" data-a="scambia">Scambia i numeri</button></div>`); }
     await api("tavolo/salva", { ...b, ...(t ? {} : postoLibero(b.sala)) }); S.sala = D.tavoli.find(t => t.numero === b.numero).sala; chiudi();
   },
+  async elemento(x) { const e = D.elementi.find(e => e.id === +x.id); await api("sala/elemento", corpoEl(e, { testo: x.testo })); chiudi(); },
   async categoria(x) { await api("categoria/salva", { id: +x.id || null, nome: x.nome, colore: x.colore, reparto: +x.reparto }); chiudi(); },
   async nomeTavolo(x) { await api("ordine/nome", { ordine: S.ord, nome: x.nome }); chiudi(); },
   async sconto(x) { await api("ordine/sconti", { ordine: S.ord, sconti: [...scontiPuri(), { tipo: x.tipo, valore: cent(x.valore), nome: x.nome }] }); dCassa(); },
   async modifica(x) { await api("riga/modifica", { riga: S.sel, qta: +x.qta, prezzo: cent(x.prezzo) }); if (!$("#dlg .papers")) chiudi(); },
   async libero(x) { await api("riga/libera", { ordine: S.ord, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, uscita: S.usc }); chiudi(); },
-  async chiusura(x) {
+  async chiusura({ stampa: come, ...x }) {
     const scelte = {}, attesi = {}; for (const [k, v] of Object.entries(x)) (k[0] === "s" ? scelte : attesi)[k.slice(1)] = k[0] === "s" ? v : +v;
-    const r = (await api("giornata/chiudi", { scelte, attesi })).riepilogo; await carica();
-    dlg(`<h2>Giornata chiusa</h2><div class="tot">Incasso<span>${eurM(r.tot)} €</span></div><p>Contanti ${eurM(r.metodi.Contanti)} €, carta ${eurM(r.metodi.Carta)} €. Conti ${r.n}, coperti ${r.cop}, annullati ${r.annullati.n}, sconti ${eurM(r.sconti)} €.</p><p class="mut">Il riepilogo si ristampa quando vuoi dalla pagina Giornata.</p><button class="pri" data-a="chiudi">Ho finito</button>`);
+    const r = (await api("giornata/chiudi", { scelte, attesi, stampa: come !== "no" })).riepilogo; await carica();
+    dlg(`<h2>Giornata chiusa</h2><div class="tot">Incasso<span>${eurM(r.tot)} €</span></div><p>Contanti ${eurM(r.metodi.Contanti)} €, carta ${eurM(r.metodi.Carta)} €. Conti ${r.n}, coperti ${r.cop}, annullati ${r.annullati.n}, sconti ${eurM(r.sconti)} €.</p><p class="mut">${come === "no" ? "Non è stato stampato nulla. Il riepilogo si stampa" : "Il riepilogo si ristampa"} quando vuoi dalla pagina Giornata.</p><button class="pri" data-a="chiudi">Ho finito</button>`);
   },
   async nota(x) { await api("riga/nota", { riga: S.sel, testo: x.testo }); chiudi(); },
   async piatto(x) { await api("piatto/salva", { id: +x.id || null, nome: x.nome, prezzo: cent(x.prezzo), categoria: +x.categoria, reparto: +x.reparto || null }); chiudi(); },
@@ -387,17 +400,22 @@ const C = {
 let catena = Promise.resolve();
 function passo(f) { catena = catena.then(async () => { try { await f(); } catch (e) { toast(e instanceof TypeError ? "Il gestionale non risponde: controlla la finestra nera" : e.message); if (e instanceof TypeError) console.error(e); } if (D) disegna(); }); return catena; }
 document.addEventListener("click", e => { const b = e.target.closest("[data-a]"); if (!b || b.disabled) return; $("#toast").textContent = ""; passo(() => A[b.dataset.a](b.dataset.v)); });
-document.addEventListener("submit", e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target)); passo(() => F[e.target.dataset.f](x)); });
+document.addEventListener("submit", e => { e.preventDefault(); const x = Object.fromEntries(new FormData(e.target, e.submitter)); passo(() => F[e.target.dataset.f](x)); });
 document.addEventListener("input", e => { if (e.target.id === "aspc") cercaAsporto(e.target.value).catch(() => {}); });
 document.addEventListener("change", e => { const k = e.target.dataset.c; if (k) passo(() => C[k](e.target.value, e.target)); });
 document.addEventListener("pointerdown", e => {
-  const b = S.layout && e.target.closest(".tav"); if (!b) return; e.preventDefault(); b.setPointerCapture(e.pointerId);
-  const m = $(".map").getBoundingClientRect(), t = D.tavoli.find(t => t.id === +b.dataset.v), dx = e.clientX, dy = e.clientY, q = b.getBoundingClientRect(), ang = q.right - dx < 22 && q.bottom - dy < 22; let x = t.x, y = t.y, w = t.w, h = t.h; S.mosso = false;
+  const b = S.layout && e.target.closest(".tav,.el"); if (!b) return; e.preventDefault(); b.setPointerCapture(e.pointerId);
+  const el = b.classList.contains("el"), m = $(".map").getBoundingClientRect(), t = (el ? D.elementi : D.tavoli).find(t => t.id === +b.dataset.v), dx = e.clientX, dy = e.clientY, q = b.getBoundingClientRect(), vs = el ? verso(t) : "";
+  const ang = (vs === "v" || q.right - dx < 22) && (vs === "o" || q.bottom - dy < 22), minW = el ? 2 : 3, minH = el ? 2 : 5; let x = t.x, y = t.y, w = t.w, h = t.h; S.mosso = false;
   const lim = (v, max) => Math.round(Math.min(Math.max(v, 0), Math.max(max, 0)) * 10) / 10;
+  // Calamita: bordi e centro si agganciano a quelli degli altri elementi entro 6 pixel.
+  const vicini = [...D.tavoli, ...D.elementi].filter(o => o !== t && o.sala === t.sala);
+  const aggancia = (p, mis, k, km, px) => { let m = 6 / px * 100, r = p; for (const o of vicini) for (const a of [o[k], o[k] + o[km] / 2, o[k] + o[km]]) for (const f of [0, mis / 2, mis]) { const d = Math.abs(a - p - f); if (d < m) { m = d; r = a - f; } } return r; };
   b.onpointermove = v => { if (!S.mosso && Math.hypot(v.clientX - dx, v.clientY - dy) < 5) return; S.mosso = true;
-    if (ang) { w = Math.max(lim(t.w + (v.clientX - dx) / m.width * 100, 100 - t.x), 3); h = Math.max(lim(t.h + (v.clientY - dy) / m.height * 100, 100 - t.y), 5); b.style.width = w + "%"; b.style.height = h + "%"; return; }
-    x = lim(t.x + (v.clientX - dx) / m.width * 100, 100 - t.w); y = lim(t.y + (v.clientY - dy) / m.height * 100, 100 - t.h); b.style.left = x + "%"; b.style.top = y + "%"; };
-  b.onpointerup = () => { b.onpointermove = b.onpointerup = null; if (S.mosso) passo(() => api("tavolo/posizione", { id: t.id, x, y, w, h })); };
+    const sx = (v.clientX - dx) / m.width * 100, sy = (v.clientY - dy) / m.height * 100;
+    if (ang) { if (vs !== "v") { w = Math.max(lim(t.w + sx, 100 - t.x), minW); b.style.width = w + "%"; } if (vs !== "o") { h = Math.max(lim(t.h + sy, 100 - t.y), minH); b.style.height = h + "%"; } return; }
+    x = lim(aggancia(t.x + sx, t.w, "x", "w", m.width), 100 - t.w); y = lim(aggancia(t.y + sy, t.h, "y", "h", m.height), 100 - t.h); b.style.left = x + "%"; b.style.top = y + "%"; };
+  b.onpointerup = () => { b.onpointermove = b.onpointerup = null; if (S.mosso) passo(() => el ? api("sala/elemento", corpoEl(t, { x, y, w, h })) : api("tavolo/posizione", { id: t.id, x, y, w, h })); };
 });
 setInterval(async () => { try {
     const v = await leggi("avvisi"); if (!D) return; D.problemi = v.problemi; D.avvisiSito = v.sito;
